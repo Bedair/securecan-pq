@@ -1,0 +1,10 @@
+# Scripts and sources used from both Windows and WSL.
+*.sh text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+
+# Pinned third-party code is stored byte for byte: no line-ending conversion.
+firmware/third_party/** -text

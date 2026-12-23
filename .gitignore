@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------
+# SecureCAN PQ - .gitignore
+# ---------------------------------------------------------------
+
+# --- Claude Code (kept local, not published) ---
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# --- Key material: never commit ---
+keys/
+*.key
+*.pem
+*.der
+*_dk.bin
+*_ek.bin
+
+# --- Build output (host tests and firmware) ---
+build/
+build-*/
+out/
+tests/build/
+firmware/build/
+firmware/cubemx/build/
+firmware/cubemx/Debug/
+firmware/cubemx/Release/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+Testing/
+*.o
+*.obj
+*.a
+*.d
+*.su
+*.ci
+*.map
+*.elf
+*.bin
+*.hex
+*.srec
+*.list
+*.lst
+
+# --- STM32CubeIDE / Eclipse (standalone IDE, if used) ---
+.metadata/
+.settings/
+*.launch
+RemoteSystemsTempFiles/
+
+# --- VS Code: keep shared config, ignore personal state ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.code-workspace
+
+# --- Python (dashboard, tools) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# --- Logs, captures, local measurement dumps ---
+*.log
+logs/
+captures/
+*.sr
+*.sal
+
+# --- OS / editor clutter ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
