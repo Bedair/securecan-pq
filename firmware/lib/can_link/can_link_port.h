@@ -19,6 +19,7 @@ typedef struct {
 
 bool can_port_start(bool loopback, const uint32_t *rx_ids, size_t rx_id_count);
 bool can_port_send(uint32_t id, uint8_t dlc, const uint8_t *data); /* False if the FIFO is full */
+bool can_port_tx_idle(void); /* No frame waiting or being sent */
 void can_port_read_status(can_port_status_t *status);
 void can_port_recover(void); /* Leaves bus-off once the bus has been idle long enough */
 

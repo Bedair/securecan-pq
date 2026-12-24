@@ -40,6 +40,7 @@ function(add_unit_test name)
     ${FIRMWARE_DIR}/lib/cmac
     ${FIRMWARE_DIR}/lib/cmac_hw
     ${FIRMWARE_DIR}/lib/cmac_sw
+    ${FIRMWARE_DIR}/lib/isotp
     ${FIRMWARE_DIR}/lib/kdf
     ${FIRMWARE_DIR}/lib/metrics
     ${FIRMWARE_DIR}/lib/secmem
@@ -52,6 +53,7 @@ endfunction()
 add_unit_test(test_can_link can_link/test_can_link.c ${FIRMWARE_DIR}/lib/can_link/can_link.c)
 add_unit_test(test_telemetry telemetry/test_telemetry.c ${FIRMWARE_DIR}/lib/telemetry/telemetry.c)
 add_unit_test(test_link_test link_test/test_link_test.c ${FIRMWARE_DIR}/app/link_test.c)
+add_unit_test(test_isotp isotp/test_isotp.c ${FIRMWARE_DIR}/lib/isotp/isotp.c)
 add_unit_test(test_metrics metrics/test_metrics.c ${FIRMWARE_DIR}/lib/metrics/metrics.c)
 add_unit_test(test_trng trng/test_trng.c ${FIRMWARE_DIR}/lib/trng/trng.c)
 

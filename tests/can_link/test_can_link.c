@@ -10,6 +10,7 @@ static struct {
     uint32_t ids[CAN_LINK_MAX_RX_IDS];
     size_t id_count;
     bool full;
+    bool idle;
     uint32_t sent_id;
     uint8_t sent_dlc;
     can_port_status_t status;
@@ -32,6 +33,11 @@ bool can_port_send(uint32_t id, uint8_t dlc, const uint8_t *data)
     return !fake.full;
 }
 
+bool can_port_tx_idle(void)
+{
+    return fake.idle;
+}
+
 void can_port_read_status(can_port_status_t *status)
 {
     *status = fake.status;
@@ -43,7 +49,7 @@ void can_port_recover(void)
     fake.recoveries++;
 }
 
-static const uint32_t IDS[] = {0x100, 0x702};
+static const uint32_t IDS[] = {0x100, 0x701};
 
 static can_link_stats_t start(void)
 {
@@ -60,7 +66,7 @@ static void test_init(void)
     can_link_stats_t zero = {0};
     can_link_stats_t s = start();
     CHECK(memcmp(&s, &zero, sizeof s) == 0);
-    CHECK(!fake.loopback && fake.id_count == 2 && fake.ids[1] == 0x702);
+    CHECK(!fake.loopback && fake.id_count == 2 && fake.ids[1] == 0x701);
     CHECK(can_link_init(CAN_LINK_LOOPBACK, IDS, 1) && fake.loopback);
     CHECK(!can_link_init(CAN_LINK_NORMAL, five, 5));
 }
@@ -73,6 +79,9 @@ static void test_send(void)
     can_link_stats_t s;
 
     start();
+    CHECK(!can_link_tx_idle());
+    fake.idle = true;
+    CHECK(can_link_tx_idle());
     for (unsigned dlc = 0; dlc < 16; dlc++) {
         f.len = len[dlc];
         CHECK(can_link_send(&f) && fake.sent_dlc == dlc && fake.sent_id == 0x7FF);
@@ -103,10 +112,10 @@ static void test_receive(void)
     for (unsigned n = 0; n < 1000; n++) {
         memset(data, (int)(n & 0xFF), sizeof data);
         can_link_isr_received(n & 0x7FF, 15, data);
-        can_link_isr_received(0x702, 9, data);
+        can_link_isr_received(0x701, 9, data);
         CHECK(can_link_receive(&f) && f.id == (n & 0x7FF) && f.len == 64);
         CHECK(memcmp(f.data, data, 64) == 0);
-        CHECK(can_link_receive(&f) && f.id == 0x702 && f.len == 12);
+        CHECK(can_link_receive(&f) && f.id == 0x701 && f.len == 12);
         CHECK(!can_link_receive(&f));
     }
     /* When full, the newest frames are dropped and counted; the queued ones survive. */

@@ -15,6 +15,9 @@ Conditions: NUCLEO-C562RE, STM32C562RE at 144 MHz, instruction cache on, GCC 14.
 | Peak stack, decapsulate (bytes) | Stack watermark | | 21728 | 3 |
 | AES-256-CMAC sign per frame (µs) | DWT cycles / core clock | 4.85 | 11.33 | 3 |
 | AES-256-CMAC verify per frame (µs) | DWT cycles / core clock | 5.62 | 11.91 | 3 |
+| ISO-TP, 1121 bytes A to B, median / max (ms) | DWT cycles / core clock | | 6.51 / 6.54 | 4 |
+| ISO-TP, 1121 bytes B to A, median / max (ms) | DWT cycles / core clock | | 6.47 / 6.50 | 4 |
+| ISO-TP, CAN FD frames per 1121-byte message | Counted on both boards | | 19 (18 data, 1 flow control) | 4 |
 | Handshake bus transfer (ms) | Timestamps at first and last frame | | | 5 |
 | Full handshake, power-up to CONFIRMED (ms) | GPIO toggles, logic analyser | | | 5 |
 | Peak stack during handshake (KB) | Stack watermark | | | 5 |
@@ -51,3 +54,20 @@ Node A board, 2026-12-24, 100 runs each, `tools/crypto_test.py`, log
 - HKDF has the sizes of the session key derivation: 64-byte salt, 64-byte input, 47-byte info. It
   includes clearing the HASH block afterwards.
 - Peak stack is everything below the caller over 20 calls, including any interrupt that arrived.
+
+## Phase 4 ISO-TP transfers
+
+Both boards, 2026-12-24, `tools/isotp_test.py`, log `captures/isotp_20261224_200258.txt` (not in git).
+500 kbit/s and 2 Mbit/s, 1121-byte messages. Times in cycles at 144 MHz.
+
+| Transfer | Messages | Median | Min | Max | Frames per message |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A to B alone | 1000 | 937061 | 933765 | 941234 | 19 |
+| B to A alone | 1000 | 932162 | 928606 | 936037 | 19 |
+| Both at once, timed on A | 200 | 1937752 | 1934015 | 1944894 | 23 |
+| Both at once, timed on B | 200 | 1937830 | 1910085 | 1942486 | 23 |
+
+- The time runs from the call that starts the message until its last frame has left the sender.
+- "Alone": no block limit and no minimum gap. "Both at once": flow control after every 4 consecutive
+  frames and at least 200 µs between them, so it is slower for that reason too.
+- No other traffic was on the bus.

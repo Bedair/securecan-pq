@@ -44,6 +44,11 @@ bool can_port_send(uint32_t id, uint8_t dlc, const uint8_t *data)
     return HAL_FDCAN_ReqTransmitMsgFromFIFOQ(mx_fdcan1_gethandle(), &header, data) == HAL_OK;
 }
 
+bool can_port_tx_idle(void)
+{
+    return HAL_FDCAN_GetTxFifoFreeLevel(mx_fdcan1_gethandle()) == HAL_FDCAN_TX_FIFO_FREE_LEVEL_3;
+}
+
 void can_port_read_status(can_port_status_t *status)
 {
     const hal_fdcan_handle_t *can = mx_fdcan1_gethandle();

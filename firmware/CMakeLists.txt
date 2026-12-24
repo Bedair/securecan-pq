@@ -2,7 +2,7 @@
 #
 #   cmake --preset firmware            (run in this directory)
 #   cmake --build --preset firmware    -> build/securecan_a.elf, securecan_b.elf, can_loopback.elf,
-#                                         crypto_test.elf
+#                                         isotp_a.elf, isotp_b.elf, crypto_test.elf
 #
 # NODE_ROLE selects what to build: "A;B" (default), "A" or "B".
 #
@@ -106,6 +106,10 @@ foreach(role IN LISTS NODE_ROLE)
   endif()
   string(TOLOWER ${role} node)
   firmware_program(securecan_${node} app/main.c app/node_${node}.c)
+  # ISO-TP transfer test. Run it with tools/isotp_test.py.
+  firmware_program(isotp_${node} app/isotp_main.c lib/isotp/isotp.c)
+  target_include_directories(isotp_${node} PRIVATE lib/isotp)
+  target_compile_definitions(isotp_${node} PRIVATE NODE_ROLE_${role})
 endforeach()
 
 # Bring-up: FDCAN internal loopback on one board.

@@ -15,6 +15,9 @@ uint32_t board_millis(void);
 /* DWT cycle counter: one count per core clock (144 MHz), wraps after 29.8 s. */
 uint32_t board_cycles(void);
 
+/* Microseconds, wraps after 71 minutes. Main loop only; call it at least every 29 s. */
+uint32_t board_micros(void);
+
 /* Core clock in Hz, as the clock set-up computed it. */
 uint32_t board_core_hz(void);
 

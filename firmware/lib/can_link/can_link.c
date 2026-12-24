@@ -65,6 +65,11 @@ bool can_link_send(const can_frame_t *frame)
     return true;
 }
 
+bool can_link_tx_idle(void)
+{
+    return can_port_tx_idle();
+}
+
 bool can_link_receive(can_frame_t *frame)
 {
     unsigned tail = atomic_load_explicit(&rx_tail, memory_order_relaxed);

@@ -36,6 +36,25 @@ uint32_t board_cycles(void)
     return DWT->CYCCNT;
 }
 
+uint32_t board_micros(void)
+{
+    static uint32_t last;
+    static uint32_t rest; /* Cycles not yet counted as a whole microsecond */
+    static uint32_t micros;
+    uint32_t cycles_per_us = SystemCoreClock / 1000000U;
+    uint32_t cycles = board_cycles();
+    uint32_t elapsed = cycles - last;
+
+    last = cycles;
+    micros += elapsed / cycles_per_us;
+    rest += elapsed % cycles_per_us;
+    if (rest >= cycles_per_us) {
+        rest -= cycles_per_us;
+        micros++;
+    }
+    return micros;
+}
+
 uint32_t board_core_hz(void)
 {
     return SystemCoreClock;

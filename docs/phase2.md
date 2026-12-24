@@ -110,6 +110,9 @@ To repeat it: `python tools/link_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> 
 the serial numbers from `STM32_Programmer_CLI -l stlink`. It flashes both boards and prints PASSED or
 FAILED.
 
+**Not tested on the boards:** bus-off recovery tested on host only, to be verified on boards in Phase 6
+(fail-safe demo).
+
 ## Problem found: missing termination
 
 The first two-board run failed completely: node B received nothing and node A kept going bus-off.

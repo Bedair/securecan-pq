@@ -52,6 +52,9 @@ bool can_link_init(can_link_mode_t mode, const uint32_t *rx_ids, size_t rx_id_co
 /* Queues a CAN FD frame with bit-rate switching. False if the frame is invalid or the FIFO is full. */
 bool can_link_send(const can_frame_t *frame);
 
+/* True once every queued frame has been sent and acknowledged. */
+bool can_link_tx_idle(void);
+
 /* Takes the oldest received frame. False if there is none. */
 bool can_link_receive(can_frame_t *frame);
 
