@@ -27,3 +27,19 @@ add_test(NAME third_party_unmodified
   WORKING_DIRECTORY ${FIRMWARE_DIR}/third_party)
 
 add_subdirectory(mlkem)
+
+# Portable modules, each tested against a fake of the hardware it needs.
+function(add_unit_test name)
+  add_executable(${name} ${ARGN})
+  target_include_directories(${name} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${FIRMWARE_DIR}/app
+    ${FIRMWARE_DIR}/lib/can_link
+    ${FIRMWARE_DIR}/lib/telemetry)
+  target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+add_unit_test(test_can_link can_link/test_can_link.c ${FIRMWARE_DIR}/lib/can_link/can_link.c)
+add_unit_test(test_telemetry telemetry/test_telemetry.c ${FIRMWARE_DIR}/lib/telemetry/telemetry.c)
+add_unit_test(test_link_test link_test/test_link_test.c ${FIRMWARE_DIR}/app/link_test.c)

@@ -33,13 +33,12 @@ def version_key(path):
     return [int(n) for n in re.findall(r"\d+", str(path))]
 
 
-def find_tool(name, plugin):
-    """Prefer STM32CubeIDE's copy (the firmware's compiler), then PATH."""
-    found = Path("C:/ST").glob(f"{CUBEIDE_PLUGINS}/{plugin}/tools/bin/{name}{EXE}")
-    best = max(found, key=version_key, default=None)
-    path = best or shutil.which(name)
+def find_ninja():
+    """Prefer STM32CubeIDE's copy, then PATH."""
+    found = Path("C:/ST").glob(f"{CUBEIDE_PLUGINS}/*externaltools.ninja*/tools/bin/ninja{EXE}")
+    path = max(found, key=version_key, default=None) or shutil.which("ninja")
     if not path:
-        sys.exit(f"error: {name} not found; pass its location on the command line")
+        sys.exit("error: ninja not found; pass --ninja")
     return Path(path)
 
 
@@ -50,12 +49,16 @@ def run(*cmd):
     return result.stdout
 
 
-def build(gcc, ninja):
+def build(toolchain, ninja):
+    """Build and return the compiler used. The toolchain file finds it and checks its version."""
+    options = [f"-DARM_TOOLCHAIN_BIN={toolchain.as_posix()}"] if toolchain else []
     run("cmake", "-S", SOURCE_DIR, "-B", BUILD_DIR, "-G", "Ninja", "--fresh",
         f"-DCMAKE_MAKE_PROGRAM={ninja.as_posix()}",
         f"-DCMAKE_TOOLCHAIN_FILE={(ROOT / 'firmware/cmake/arm-none-eabi.cmake').as_posix()}",
-        f"-DARM_TOOLCHAIN_BIN={gcc.parent.as_posix()}")
+        *options)
     run("cmake", "--build", BUILD_DIR, "--clean-first")
+    cache = (BUILD_DIR / "CMakeCache.txt").read_text()
+    return Path(re.search(r"^ARM_GCC:\w+=(.+)$", cache, re.MULTILINE)[1])
 
 
 def load_call_graph(opt):
@@ -115,14 +118,11 @@ def short(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--toolchain", type=Path, help="directory with arm-none-eabi-gcc")
+    parser.add_argument("--toolchain", type=Path, help="directory with arm-none-eabi-gcc 14.3.1")
     parser.add_argument("--ninja", type=Path, help="path to ninja")
     args = parser.parse_args()
 
-    gcc = (args.toolchain / f"arm-none-eabi-gcc{EXE}" if args.toolchain else
-           find_tool("arm-none-eabi-gcc", "*gnu-tools-for-stm32*"))
-    ninja = args.ninja or find_tool("ninja", "*externaltools.ninja*")
-    build(gcc, ninja)
+    gcc = build(args.toolchain, args.ninja or find_ninja())
     size_tool = gcc.with_name(f"arm-none-eabi-size{EXE}")
 
     print(f"Compiler: {run(gcc, '--version').splitlines()[0]}")
