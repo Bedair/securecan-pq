@@ -2,7 +2,7 @@
 #
 #   cmake --preset firmware            (run in this directory)
 #   cmake --build --preset firmware    -> build/securecan_a.elf, securecan_b.elf, can_loopback.elf,
-#                                         isotp_a.elf, isotp_b.elf, crypto_test.elf
+#                                         link_a/b.elf, isotp_a/b.elf, crypto_test.elf
 #
 # NODE_ROLE selects what to build: "A;B" (default), "A" or "B".
 #
@@ -65,7 +65,7 @@ target_compile_options(cube PUBLIC
   "SHELL:-include ${CUBE_CONFIG}/RTE_Components.h")
 
 # ST's linker script reserves 1 KB of stack, and the start-up code makes the core enforce it.
-# ML-KEM needs over 20 KB, so link with a copy that differs only in that size.
+# ML-KEM needs over 20 KB, so link with a copy that differs in that size and in the flash length.
 set(LINKER_SCRIPT ${CMAKE_BINARY_DIR}/securecan.ld)
 set(ST_LINKER_SCRIPT ${CUBE_DEVICE}/stm32c562xe_flash.ld)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_LINKER_SCRIPT})
@@ -73,6 +73,11 @@ file(READ ${ST_LINKER_SCRIPT} script)
 string(REGEX REPLACE "STACK_SIZE = 0x[0-9A-Fa-f]+;" "STACK_SIZE = 0xA000;" script "${script}")
 if(NOT script MATCHES "STACK_SIZE = 0xA000;")
   message(FATAL_ERROR "No STACK_SIZE line in ${ST_LINKER_SCRIPT}")
+endif()
+# Programs end below the key page (app/port_nvm.c), so flashing one never erases the keys.
+string(REPLACE "org = 0x8000000, len = 0x80000" "org = 0x8000000, len = 0x7C000" script "${script}")
+if(NOT script MATCHES "len = 0x7C000")
+  message(FATAL_ERROR "No ROM line as expected in ${ST_LINKER_SCRIPT}")
 endif()
 file(CONFIGURE OUTPUT ${LINKER_SCRIPT} CONTENT "${script}" @ONLY)
 
@@ -100,12 +105,34 @@ function(firmware_program name)
     -static --specs=nano.specs --specs=nosys.specs)
 endfunction()
 
+include(lib/mlkem/mlkem.cmake)
+mlkem_add_library(mlkem)
+
 foreach(role IN LISTS NODE_ROLE)
   if(NOT role MATCHES "^[AB]$")
     message(FATAL_ERROR "NODE_ROLE must be A;B, A or B, not '${role}'.")
   endif()
   string(TOLOWER ${role} node)
-  firmware_program(securecan_${node} app/main.c app/node_${node}.c)
+  firmware_program(securecan_${node}
+    app/main.c
+    app/node_${node}.c
+    app/port_cli.c
+    app/port_crypto.c
+    app/port_nvm.c
+    lib/cli/cli.c
+    lib/cmac_hw/cmac_hw.c
+    lib/handshake/handshake.c
+    lib/isotp/isotp.c
+    lib/kdf/kdf.c
+    lib/nvm/nvm.c
+    lib/nvm/prov.c
+    lib/trng/trng.c)
+  target_include_directories(securecan_${node} PRIVATE
+    lib/cli lib/cmac lib/cmac_hw lib/handshake lib/isotp lib/kdf lib/nvm lib/secmem lib/trng)
+  target_link_libraries(securecan_${node} PRIVATE mlkem)
+  # Phase 2 link test. Run it with tools/link_test.py.
+  firmware_program(link_${node} app/link_main.c)
+  target_compile_definitions(link_${node} PRIVATE NODE_ROLE_${role})
   # ISO-TP transfer test. Run it with tools/isotp_test.py.
   firmware_program(isotp_${node} app/isotp_main.c lib/isotp/isotp.c)
   target_include_directories(isotp_${node} PRIVATE lib/isotp)
@@ -116,8 +143,6 @@ endforeach()
 firmware_program(can_loopback app/loopback_main.c)
 
 # Crypto: known-answer tests and benchmarks on one board. Run it with tools/crypto_test.py.
-include(lib/mlkem/mlkem.cmake)
-mlkem_add_library(mlkem)
 set(TESTS ${CMAKE_CURRENT_LIST_DIR}/../tests)
 firmware_program(crypto_test
   app/crypto_main.c

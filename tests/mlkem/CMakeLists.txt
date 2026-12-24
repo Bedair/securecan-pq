@@ -1,5 +1,3 @@
-include(${FIRMWARE_DIR}/lib/mlkem/mlkem.cmake)
-
 # 1. The wrapper and library exactly as configured for the firmware, against the library's vectors.
 mlkem_add_library(mlkem)
 add_executable(test_mlkem test_mlkem.c test_only_rng.c)

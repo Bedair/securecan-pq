@@ -1,19 +1,17 @@
-/* One node's behaviour. node_a.c and node_b.c both implement this; the build links one of them. */
+/* What differs between the nodes. node_a.c and node_b.c both define it; the build links one. */
 #ifndef NODE_H
 #define NODE_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "link_test.h"
+typedef struct {
+    char name[2];      /* "A" or "B" */
+    bool initiator;    /* Starts the handshake */
+    uint32_t hs_tx_id; /* All ISO-TP frames this node sends */
+    uint32_t hs_rx_id; /* All ISO-TP frames of the peer */
+} node_t;
 
-extern const char NODE_NAME[];
-extern const char NODE_HELLO[];
-
-bool node_init(void);
-void node_poll(uint32_t now_ms);
-
-/* What this node has received, for the once-per-second report. */
-const link_test_rx_t *node_rx(void);
+extern const node_t NODE;
 
 #endif

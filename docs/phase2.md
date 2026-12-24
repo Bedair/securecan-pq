@@ -51,8 +51,8 @@ cmake --build --preset firmware
 
 | Program | Purpose |
 | --- | --- |
-| `build/securecan_a.elf` | Node A: sends a numbered 64-byte frame (ID 0x100, BRS) every 20 ms, checks the echoes |
-| `build/securecan_b.elf` | Node B: checks each frame and echoes it on 0x101 |
+| `build/link_a.elf` (until Phase 4: `securecan_a.elf`) | Node A: sends a numbered 64-byte frame (ID 0x100, BRS) every 20 ms, checks the echoes |
+| `build/link_b.elf` (until Phase 4: `securecan_b.elf`) | Node B: checks each frame and echoes it on 0x101 |
 | `build/can_loopback.elf` | FDCAN internal loopback on one board; stays off the bus |
 
 ## Software

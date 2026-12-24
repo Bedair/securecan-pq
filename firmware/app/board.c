@@ -60,9 +60,26 @@ uint32_t board_core_hz(void)
     return SystemCoreClock;
 }
 
+/* From the linker script */
+extern uint32_t __StackLimit[]; /* Lowest stack address */
+extern uint32_t __StackTop[];
+
+__attribute__((noinline)) void board_stack_paint(void)
+{
+    uint32_t *high = (uint32_t *)(__get_MSP() - 64U); /* Leaves room for the call that paints */
+
+    __disable_irq(); /* An interrupt would use the stack that is being painted */
+    metrics_stack_paint(__StackLimit, high);
+    __enable_irq();
+}
+
+uint32_t board_stack_used(void)
+{
+    return (uint32_t)__StackTop - (uint32_t)metrics_stack_lowest(__StackLimit, __StackTop);
+}
+
 __attribute__((noinline)) uint32_t board_stack_peak(void (*fn)(void))
 {
-    extern uint32_t __StackLimit[]; /* Lowest stack address, from the linker script */
     uint32_t sp = __get_MSP();
     uint32_t *high = (uint32_t *)(sp - 64U); /* Leaves room for the call that paints */
 

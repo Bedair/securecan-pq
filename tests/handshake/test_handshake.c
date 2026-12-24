@@ -1,0 +1,607 @@
+/* Both nodes of the handshake over a simulated CAN bus, with real ML-KEM, HKDF and CMAC. */
+#include <string.h>
+
+#include "check.h"
+#include "cmac_sw.h"
+#include "handshake.h"
+#include "mlkem_native.h"
+#include "test_only_aes.h"
+#include "test_only_rng.h"
+#include "test_only_sha256.h"
+
+#define STEP_US  50U
+#define FRAME_US 350U
+
+enum { A, B };
+
+static uint8_t ek[2][MLKEM_EK_BYTES];
+static uint8_t dk[2][MLKEM_DK_BYTES];
+static uint8_t other_ek[MLKEM_EK_BYTES];
+static uint8_t other_dk[MLKEM_DK_BYTES];
+
+typedef struct {
+    hs_t hs;
+    isotp_t tp;
+    can_frame_t queued;
+    bool pending;
+    bool off; /* The node is not running */
+    uint32_t reports;
+    hs_report_t last;
+    hs_result_t results[8];
+} node_t;
+
+static node_t node[2];
+static uint32_t now;
+static int sending;
+static uint32_t bus_free_at;
+
+/* Sees every complete message on the bus, as an attacker with a recorder would. */
+static isotp_t tap[2];
+static struct {
+    uint8_t data[HS_CT_A_LEN];
+    size_t len;
+} recorded[HS_MSG_CONFIRM_B + 1U];
+static bool recording;
+
+/* Changes or loses (returns false) the given data frame of a message. */
+static struct {
+    int from;          /* -1: nothing */
+    uint8_t message;   /* Message type */
+    uint32_t frame;    /* 0 = first frame */
+    uint32_t byte;     /* Of the frame, header included */
+    bool lose;
+    uint32_t times;    /* Number of attempts to disturb */
+} fault;
+static uint8_t current_message[2];
+static uint32_t current_frame[2];
+
+static uint32_t cycles(void) { return now * 144U; }
+
+static bool send_from(int n, const can_frame_t *frame)
+{
+    if (node[n].pending) {
+        return false;
+    }
+    node[n].queued = *frame;
+    node[n].pending = true;
+    return true;
+}
+static bool send_a(const can_frame_t *f) { return send_from(A, f); }
+static bool send_b(const can_frame_t *f) { return send_from(B, f); }
+static bool idle_a(void) { return !node[A].pending; }
+static bool idle_b(void) { return !node[B].pending; }
+static bool send_nothing(const can_frame_t *f) { (void)f; return true; }
+static bool idle_always(void) { return true; }
+
+static void power_up(int n)
+{
+    const isotp_config_t bus[2] = {{send_a, idle_a, 0x700, 0x701, 0, 0},
+                                   {send_b, idle_b, 0x701, 0x700, 0, 0}};
+    const hs_config_t config = {n == A, dk[n], ek[1 - n], &node[n].tp, cycles};
+
+    memset(&node[n], 0, sizeof node[n]);
+    isotp_init(&node[n].tp, &bus[n]);
+    hs_init(&node[n].hs, &config);
+}
+
+static void init(void)
+{
+    power_up(A);
+    power_up(B);
+    for (int n = A; n <= B; n++) {
+        const isotp_config_t t = {send_nothing, idle_always, 0x7FF, n == A ? 0x700 : 0x701, 0, 0};
+        isotp_init(&tap[n], &t);
+    }
+    fault.from = -1;
+    recording = false;
+    sending = -1;
+    now = UINT32_MAX - 30000U; /* The clock wraps during the first handshake */
+    test_only_rng_fail_once(0);
+    test_only_rng_set_failure(false);
+    test_only_hash_fails = false;
+    test_only_aes_blocks_until_fault = UINT32_MAX;
+}
+
+static bool disturbed(int from, can_frame_t *frame)
+{
+    uint8_t type = frame->data[0] >> 4;
+
+    if (type == 3U) {
+        return false; /* Flow control */
+    }
+    if (type == 2U) {
+        current_frame[from]++;
+    } else {
+        current_frame[from] = 0;
+        current_message[from] = type == 0U && frame->data[0] != 0U ? frame->data[1] : frame->data[2];
+    }
+    if (from != fault.from || current_message[from] != fault.message ||
+        current_frame[from] != fault.frame || fault.times == 0U) {
+        return false;
+    }
+    fault.times--;
+    if (!fault.lose) {
+        frame->data[fault.byte] ^= 0x04U;
+    }
+    return fault.lose;
+}
+
+static void listen(int from, const can_frame_t *frame)
+{
+    size_t len;
+    const uint8_t *msg;
+
+    (void)isotp_handle_frame(&tap[from], frame, now);
+    isotp_poll(&tap[from], now);
+    msg = isotp_received(&tap[from], &len);
+    if (msg != NULL) {
+        if (recording && msg[0] <= HS_MSG_CONFIRM_B) {
+            memcpy(recorded[msg[0]].data, msg, len);
+            recorded[msg[0]].len = len;
+        }
+        isotp_release(&tap[from], now);
+    }
+}
+
+static void run(uint32_t us)
+{
+    for (uint32_t t = 0; t < us; t += STEP_US) {
+        now += STEP_US;
+        if (sending >= 0 && now == bus_free_at) {
+            int from = sending;
+            can_frame_t frame = node[from].queued;
+
+            sending = -1;
+            node[from].pending = false;
+            listen(from, &frame);
+            if (!disturbed(from, &frame) && !node[1 - from].off) {
+                (void)isotp_handle_frame(&node[1 - from].tp, &frame, now);
+            }
+        }
+        for (int n = A; n <= B; n++) {
+            if (node[n].off) {
+                continue;
+            }
+            hs_poll(&node[n].hs, now);
+            isotp_poll(&node[n].tp, now);
+            if (hs_take_report(&node[n].hs, &node[n].last)) {
+                node[n].results[node[n].reports++ % 8U] = node[n].last.result;
+            }
+            if (sending < 0 && node[n].pending) {
+                sending = n;
+                bus_free_at = now + FRAME_US;
+            }
+        }
+    }
+}
+
+static bool all_zero(const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) {
+        if (p[i] != 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Nothing secret is left of an attempt, whatever its result. */
+static void check_wiped(int n)
+{
+    const hs_t *hs = &node[n].hs;
+    CHECK(all_zero(hs->ss_1, sizeof hs->ss_1));
+    CHECK(all_zero(&hs->pending, sizeof hs->pending));
+    CHECK(all_zero(hs->transcript_hash, sizeof hs->transcript_hash));
+}
+
+static bool same_session(void)
+{
+    const cmac_hw_t *a = hs_session(&node[A].hs);
+    const cmac_hw_t *b = hs_session(&node[B].hs);
+    return a != NULL && b != NULL && memcmp(a->key, b->key, sizeof a->key) == 0;
+}
+
+static void expect_confirmed(uint32_t attempts_a)
+{
+    for (int n = A; n <= B; n++) {
+        CHECK(node[n].last.result == HS_OK && node[n].last.session == node[n].hs.session_count);
+        check_wiped(n);
+    }
+    CHECK(node[A].last.attempts == attempts_a);
+    CHECK(same_session());
+}
+
+static void test_normal(void)
+{
+    uint32_t old_key[8];
+
+    init();
+    CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) == NULL);
+    CHECK(!hs_start(&node[B].hs, now));
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    CHECK(node[A].reports == 1U && node[B].reports == 1U);
+    CHECK(node[A].last.frames == 41U && node[B].last.frames == 41U);
+    for (int n = A; n <= B; n++) {
+        CHECK(node[n].last.send_cycles[0] > 0U && node[n].last.send_cycles[1] > 0U);
+        CHECK((node[n].last.send_cycles[2] > 0U) == (n == A));
+        CHECK(node[n].last.total_us > 10000U && node[n].last.total_us < 40000U);
+    }
+
+    /* A rekey: node A drops its session at once, node B only when the new one is confirmed. */
+    memcpy(old_key, hs_session(&node[A].hs)->key, sizeof old_key);
+    CHECK(hs_start(&node[A].hs, now));
+    CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) != NULL);
+    run(100000);
+    expect_confirmed(1);
+    CHECK(node[A].last.session == 2U);
+    CHECK(memcmp(old_key, hs_session(&node[A].hs)->key, sizeof old_key) != 0);
+
+    run(5000000); /* Then nothing more happens */
+    CHECK(node[A].reports == 2U && node[B].reports == 2U);
+
+    hs_stop(&node[A].hs);
+    CHECK(hs_session(&node[A].hs) == NULL && all_zero(&node[A].hs.session, sizeof(cmac_hw_t)));
+}
+
+/* The messages and both tags, recomputed from the specification. */
+static void test_specification(void)
+{
+    static uint8_t joined[HS_HELLO_LEN + HS_CT_A_LEN + HS_CT_B_LEN];
+    uint8_t ss[2][32];
+    uint8_t salt[64];
+    uint8_t info[15 + 32];
+    uint8_t input[33];
+    uint8_t key[32];
+    uint8_t tag[8];
+    cmac_sw_t cmac;
+
+    init();
+    recording = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    CHECK(recorded[1].len == 33U && recorded[2].len == 1121U && recorded[3].len == 1089U);
+    CHECK(recorded[4].len == 9U && recorded[5].len == 9U);
+
+    CHECK(mlkem_decaps(ss[0], &recorded[2].data[1], dk[A]) == MLKEM_OK);
+    CHECK(mlkem_decaps(ss[1], &recorded[3].data[1], dk[B]) == MLKEM_OK);
+    memcpy(joined, recorded[1].data, 33);
+    memcpy(joined + 33, recorded[2].data, 1121);
+    memcpy(joined + 33 + 1121, recorded[3].data, 1089);
+    memcpy(salt, &recorded[1].data[1], 32);
+    memcpy(salt + 32, &recorded[2].data[1089], 32);
+    memcpy(info, "SecureCAN-PQ v1", 15);
+    CHECK(kdf_sha256(&(kdf_part_t){joined, sizeof joined}, 1, info + 15));
+    CHECK(kdf_hkdf(salt, 64, &(kdf_part_t){ss, 64}, 1, &(kdf_part_t){info, 47}, 1, key, 32));
+    CHECK(cmac_sw_init(&cmac, key));
+    memcpy(input + 1, info + 15, 32);
+    input[0] = 'A';
+    CHECK(cmac_sw_sign(&cmac, input, 33, tag, 8) && memcmp(tag, &recorded[4].data[1], 8) == 0);
+    input[0] = 'B';
+    CHECK(cmac_sw_sign(&cmac, input, 33, tag, 8) && memcmp(tag, &recorded[5].data[1], 8) == 0);
+}
+
+/* Three attempts fail; both nodes stay without a session. */
+static void expect_never_confirmed(hs_result_t a, hs_result_t b)
+{
+    CHECK(hs_start(&node[A].hs, now));
+    run(2900000);
+    CHECK(node[A].reports == 2U && node[A].hs.attempts == 3U);
+    CHECK(node[B].reports == 3U);
+    CHECK(node[A].results[0] == a && node[A].results[1] == a);
+    CHECK(node[B].results[0] == b && node[B].results[1] == b && node[B].results[2] == b);
+    CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) == NULL);
+    check_wiped(B);
+}
+
+static void test_wrong_static_key(void)
+{
+    /* Wrong peer key at A, wrong peer key at B, then nodes that hold another private key. */
+    init();
+    node[A].hs.config.peer_ek = other_ek;
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    node[B].hs.config.peer_ek = other_ek;
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    node[A].hs.config.own_dk = other_dk;
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    node[B].hs.config.own_dk = other_dk;
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+}
+
+/* One bit changed in transit, once. The attempt fails, the next one succeeds. */
+static void test_changed_messages(void)
+{
+    static const struct {
+        int from;
+        uint8_t message;
+        uint32_t frame;
+        uint32_t byte;
+        hs_result_t a;
+        hs_result_t b;
+    } cases[] = {
+        {A, HS_MSG_HELLO, 0, 10, HS_TIMEOUT, HS_BAD_CONFIRM},      /* nonce_A */
+        {B, HS_MSG_CT_A, 0, 3, HS_TIMEOUT, HS_BAD_CONFIRM},        /* ct_A, first byte */
+        {B, HS_MSG_CT_A, 9, 20, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_A, in the middle */
+        {B, HS_MSG_CT_A, 17, 1, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_A, near the end */
+        {B, HS_MSG_CT_A, 17, 51, HS_TIMEOUT, HS_BAD_CONFIRM},      /* nonce_B, last byte */
+        {A, HS_MSG_CT_B, 0, 3, HS_TIMEOUT, HS_BAD_CONFIRM},        /* ct_B, first byte */
+        {A, HS_MSG_CT_B, 8, 63, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_B, in the middle */
+        {A, HS_MSG_CT_B, 17, 19, HS_TIMEOUT, HS_BAD_CONFIRM},      /* ct_B, last byte */
+        {A, HS_MSG_CONFIRM_A, 0, 9, HS_TIMEOUT, HS_BAD_CONFIRM},   /* Tag, last byte in 10 */
+        {B, HS_MSG_CONFIRM_B, 0, 4, HS_BAD_CONFIRM, HS_OK},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        init();
+        fault.from = cases[i].from;
+        fault.message = cases[i].message;
+        fault.frame = cases[i].frame;
+        fault.byte = cases[i].byte;
+        fault.lose = false;
+        fault.times = 1;
+        CHECK(hs_start(&node[A].hs, now));
+        run(900000);
+        CHECK(fault.times == 0U);
+        CHECK(node[B].reports == 1U && node[B].results[0] == cases[i].b);
+        CHECK(hs_session(&node[A].hs) == NULL);
+        CHECK((hs_session(&node[B].hs) != NULL) == (cases[i].b == HS_OK));
+        run(200000);
+        CHECK(node[A].results[0] == cases[i].a);
+        expect_confirmed(2);
+    }
+}
+
+/* Every frame of every message lost once: the next attempt succeeds. */
+static void test_lost_messages(void)
+{
+    static const struct {
+        int from;
+        uint8_t message;
+        uint32_t frames;
+    } messages[] = {{A, HS_MSG_HELLO, 1},
+                    {B, HS_MSG_CT_A, 18},
+                    {A, HS_MSG_CT_B, 18},
+                    {A, HS_MSG_CONFIRM_A, 1},
+                    {B, HS_MSG_CONFIRM_B, 1}};
+
+    for (size_t i = 0; i < sizeof messages / sizeof messages[0]; i++) {
+        for (uint32_t frame = 0; frame < messages[i].frames; frame += 1U) {
+            init();
+            fault.from = messages[i].from;
+            fault.message = messages[i].message;
+            fault.frame = frame;
+            fault.lose = true;
+            fault.times = 1;
+            CHECK(hs_start(&node[A].hs, now));
+            run(1000000);
+            CHECK(fault.times == 0U && !same_session());
+            run(100000);
+            expect_confirmed(2);
+            CHECK(node[A].results[0] == HS_TIMEOUT);
+        }
+    }
+}
+
+/* An attacker replays node A's messages of an earlier session to node B. */
+static void replay(uint8_t type)
+{
+    CHECK(isotp_send(&node[A].tp, recorded[type].data, recorded[type].len, now));
+}
+
+static void test_replay(void)
+{
+    uint32_t key[8];
+    uint8_t old_ct_a[HS_CT_A_LEN];
+    uint32_t sessions;
+
+    init();
+    recording = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    memcpy(old_ct_a, recorded[HS_MSG_CT_A].data, sizeof old_ct_a);
+    CHECK(hs_start(&node[A].hs, now)); /* The session under attack */
+    recording = false;
+    run(100000);
+    expect_confirmed(1);
+    memcpy(key, hs_session(&node[B].hs)->key, sizeof key);
+    sessions = node[B].hs.session_count;
+
+    recording = true; /* Of node B's answer; the replayed messages are the same again */
+    hs_stop(&node[A].hs); /* From here on, only the attacker sends as node A */
+    replay(HS_MSG_HELLO);
+    run(50000);
+    /* Node B answers with a new nonce and a new ciphertext, so the key will be a new one. */
+    CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1], &old_ct_a[1], MLKEM_CT_BYTES) != 0);
+    CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1U + MLKEM_CT_BYTES], &old_ct_a[1U + MLKEM_CT_BYTES],
+                 HS_NONCE_BYTES) != 0);
+    replay(HS_MSG_CT_B);
+    run(50000);
+    CHECK(node[B].hs.expected == HS_MSG_CONFIRM_A);
+    CHECK(memcmp(node[B].hs.pending.key, key, sizeof key) != 0);
+    replay(HS_MSG_CONFIRM_A);
+    run(50000);
+    CHECK(node[B].last.result == HS_BAD_CONFIRM && node[B].hs.session_count == sessions);
+    check_wiped(B);
+    /* The running session was not disturbed. */
+    CHECK(memcmp(hs_session(&node[B].hs)->key, key, sizeof key) == 0);
+
+    /* A HELLO alone: node B forgets its shared secret after a second. */
+    replay(HS_MSG_HELLO);
+    run(50000);
+    CHECK(!all_zero(node[B].hs.ss_1, MLKEM_SS_BYTES));
+    run(1000000);
+    CHECK(node[B].last.result == HS_TIMEOUT);
+    check_wiped(B);
+
+    /* Without CONFIRM_A it ends after a second; on a node without a session there is still none. */
+    power_up(B);
+    replay(HS_MSG_HELLO);
+    run(50000);
+    replay(HS_MSG_CT_B);
+    run(1100000);
+    CHECK(node[B].last.result == HS_TIMEOUT && hs_session(&node[B].hs) == NULL);
+    check_wiped(B);
+}
+
+/* Messages that are not the next one are ignored. */
+static void test_unexpected_messages(void)
+{
+    init();
+    recording = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    recording = false;
+    hs_stop(&node[A].hs);
+    power_up(B);
+    for (uint8_t type = HS_MSG_CT_A; type <= HS_MSG_CONFIRM_B; type++) {
+        replay(type);
+        run(50000);
+        CHECK(node[B].reports == 0U && node[B].hs.phase == HS_WAITING);
+    }
+    recorded[HS_MSG_HELLO].len = 32; /* Wrong length */
+    replay(HS_MSG_HELLO);
+    run(50000);
+    CHECK(node[B].reports == 0U && node[B].hs.phase == HS_WAITING);
+}
+
+/* Node A restarts in the middle: node B follows the new HELLO. */
+static void test_interrupted(void)
+{
+    for (uint32_t after = 1000; after < 20000U; after += 1000U) {
+        init();
+        CHECK(hs_start(&node[A].hs, now));
+        run(after);
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        CHECK(same_session());
+        CHECK(node[B].last.result == HS_OK);
+        check_wiped(A);
+        check_wiped(B);
+    }
+}
+
+/* One node starts late, or restarts. */
+static void test_power_up(void)
+{
+    init();
+    node[B].off = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(2500000);
+    CHECK(node[A].results[0] == HS_TIMEOUT && node[A].results[1] == HS_TIMEOUT);
+    power_up(B);
+    run(700000);
+    expect_confirmed(4);
+
+    /* Node A restarts: a new handshake replaces node B's session. */
+    power_up(A);
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    CHECK(same_session() && node[B].last.session == 2U && node[A].last.session == 1U);
+}
+
+/* Each of the four uses of the TRNG fails once: clean end, then the next attempt succeeds. */
+static void test_trng_failure(void)
+{
+    static const struct {
+        hs_result_t a;
+        hs_result_t b;
+    } expected[] = {
+        {HS_ERR_TRNG, HS_OK},     /* nonce_A: node B hears of the second attempt only */
+        {HS_TIMEOUT, HS_ERR_TRNG}, /* nonce_B */
+        {HS_TIMEOUT, HS_ERR_TRNG}, /* ML-KEM on node B */
+        {HS_ERR_TRNG, HS_INTERRUPTED}, /* ML-KEM on node A: node B waits until the next HELLO */
+    };
+
+    for (unsigned call = 1; call <= 4U; call++) {
+        init();
+        test_only_rng_fail_once(call);
+        CHECK(hs_start(&node[A].hs, now));
+        run(500000);
+        CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) == NULL);
+        if (call == 1U || call == 4U) {
+            check_wiped(A);
+        } else {
+            check_wiped(B);
+        }
+        run(700000);
+        expect_confirmed(2);
+        CHECK(node[A].results[0] == expected[call - 1U].a);
+        CHECK(node[B].results[0] == expected[call - 1U].b);
+    }
+
+    /* A generator that stays broken: an attempt every second, never a session. */
+    init();
+    test_only_rng_set_failure(true);
+    CHECK(hs_start(&node[A].hs, now));
+    run(5500000);
+    CHECK(node[A].reports == 6U && node[A].last.result == HS_ERR_TRNG && node[B].reports == 0U);
+    CHECK(node[A].last.frames == 0U && hs_session(&node[A].hs) == NULL);
+    test_only_rng_set_failure(false);
+    run(700000);
+    expect_confirmed(7);
+}
+
+static void test_hardware_faults(void)
+{
+    /* The first hash is node A's: nothing leaves afterwards. */
+    init();
+    test_only_hash_fails = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    CHECK(node[A].last.result == HS_ERR_CRYPTO);
+    check_wiped(A);
+    test_only_hash_fails = false;
+    run(1200000);
+    expect_confirmed(2);
+
+    /* The AES block fails after n blocks: never a session on one side with a different key. */
+    for (uint32_t n = 0; n < 14U; n++) {
+        init();
+        test_only_aes_blocks_until_fault = n;
+        CHECK(hs_start(&node[A].hs, now));
+        run(500000);
+        CHECK(hs_session(&node[A].hs) == NULL);
+        test_only_aes_blocks_until_fault = UINT32_MAX;
+        run(700000);
+        CHECK(same_session());
+        check_wiped(A);
+        check_wiped(B);
+    }
+
+    /* A damaged own key is recognised. */
+    init();
+    dk[A][MLKEM_DK_BYTES - 40U] ^= 1U; /* Stored hash of the public key */
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    CHECK(node[A].last.result == HS_ERR_KEY);
+    check_wiped(A);
+    dk[A][MLKEM_DK_BYTES - 40U] ^= 1U;
+}
+
+int main(void)
+{
+    test_only_rng_reset();
+    CHECK(mlkem768_native_keypair(ek[A], dk[A]) == 0);
+    CHECK(mlkem768_native_keypair(ek[B], dk[B]) == 0);
+    CHECK(mlkem768_native_keypair(other_ek, other_dk) == 0);
+    test_normal();
+    test_specification();
+    test_wrong_static_key();
+    test_changed_messages();
+    test_lost_messages();
+    test_replay();
+    test_unexpected_messages();
+    test_interrupted();
+    test_power_up();
+    test_trng_failure();
+    test_hardware_faults();
+    return 0;
+}

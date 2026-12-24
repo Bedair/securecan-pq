@@ -93,9 +93,9 @@ def main():
 
     flash(args.sn_a, "can_loopback.elf")
     node_b = Node("B", args.port_b)
-    flash(args.sn_b, "securecan_b.elf")
+    flash(args.sn_b, "link_b.elf")
     node_a = Node("A", args.port_a)
-    flash(args.sn_a, "securecan_a.elf")
+    flash(args.sn_a, "link_a.elf")
 
     with open(log_path, "w", encoding="ascii", errors="replace") as log:
         # Node A starts last, so its clock decides when the run is long enough.

@@ -26,6 +26,7 @@ add_test(NAME third_party_unmodified
   COMMAND sha256sum --check --strict --quiet mlkem-native.sha256
   WORKING_DIRECTORY ${FIRMWARE_DIR}/third_party)
 
+include(${FIRMWARE_DIR}/lib/mlkem/mlkem.cmake)
 add_subdirectory(mlkem)
 
 # Portable modules, each tested against a fake of the hardware it needs.
@@ -34,15 +35,22 @@ function(add_unit_test name)
   target_include_directories(${name} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${FIRMWARE_DIR}/app
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmac
     ${CMAKE_CURRENT_SOURCE_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/kdf
+    ${CMAKE_CURRENT_SOURCE_DIR}/mlkem
     ${CMAKE_CURRENT_SOURCE_DIR}/vectors
     ${FIRMWARE_DIR}/lib/can_link
+    ${FIRMWARE_DIR}/lib/cli
     ${FIRMWARE_DIR}/lib/cmac
     ${FIRMWARE_DIR}/lib/cmac_hw
     ${FIRMWARE_DIR}/lib/cmac_sw
+    ${FIRMWARE_DIR}/lib/handshake
     ${FIRMWARE_DIR}/lib/isotp
     ${FIRMWARE_DIR}/lib/kdf
     ${FIRMWARE_DIR}/lib/metrics
+    ${FIRMWARE_DIR}/lib/mlkem
+    ${FIRMWARE_DIR}/lib/nvm
     ${FIRMWARE_DIR}/lib/secmem
     ${FIRMWARE_DIR}/lib/telemetry
     ${FIRMWARE_DIR}/lib/trng)
@@ -63,5 +71,18 @@ set(CMAC_SOURCES
   ${FIRMWARE_DIR}/lib/cmac_sw/aes256_sw.c
   ${FIRMWARE_DIR}/lib/cmac_sw/cmac_sw.c)
 set(KDF_SOURCES ${FIRMWARE_DIR}/lib/kdf/kdf.c kdf/test_only_sha256.c)
-add_unit_test(test_cmac cmac/test_cmac.c common/check_cmac.c ${CMAC_SOURCES})
+add_unit_test(test_cmac cmac/test_cmac.c cmac/test_only_aes.c common/check_cmac.c ${CMAC_SOURCES})
 add_unit_test(test_kdf kdf/test_kdf.c common/check_hash.c ${KDF_SOURCES})
+
+add_unit_test(test_cli cli/test_cli.c ${FIRMWARE_DIR}/lib/cli/cli.c)
+add_unit_test(test_nvm nvm/test_nvm.c ${FIRMWARE_DIR}/lib/nvm/nvm.c ${FIRMWARE_DIR}/lib/nvm/prov.c
+  ${KDF_SOURCES})
+
+# Both nodes in one process, with real ML-KEM. The test makes its own static keys, so it needs the
+# library build that has key generation.
+add_unit_test(test_handshake handshake/test_handshake.c ${FIRMWARE_DIR}/lib/handshake/handshake.c
+  ${FIRMWARE_DIR}/lib/isotp/isotp.c ${CMAC_SOURCES} cmac/test_only_aes.c ${KDF_SOURCES}
+  mlkem/test_only_rng.c)
+target_link_libraries(test_handshake PRIVATE mlkem_kat_lib)
+target_include_directories(test_handshake PRIVATE ${MLKEM_NATIVE_ROOT}/test ${MLKEM_NATIVE_ROOT}/mlkem)
+target_compile_definitions(test_handshake PRIVATE MLKEM_KAT_BUILD MLK_CONFIG_FILE="mlkem_config.h")

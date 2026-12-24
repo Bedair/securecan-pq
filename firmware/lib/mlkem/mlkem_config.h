@@ -19,6 +19,11 @@
 #error "MLKEM_KAT_BUILD is for host known-answer tests only"
 #endif
 /* The library's KAT generator needs key generation and the internal SHAKE256. */
+#elif defined(MLKEM_KEYGEN_BUILD)
+#if defined(__arm__)
+#error "MLKEM_KEYGEN_BUILD is for tools/keygen on the PC only"
+#endif
+#define MLK_CONFIG_INTERNAL_API_QUALIFIER static
 #else
 /* Key pairs are generated on the PC (tools/provision.py), never on a node. */
 #define MLK_CONFIG_NO_KEYPAIR_API

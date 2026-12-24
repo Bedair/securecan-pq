@@ -10,7 +10,7 @@ Conditions: NUCLEO-C562RE, STM32C562RE at 144 MHz, instruction cache on, GCC 14.
 | ML-KEM-768 decapsulate (ms) | DWT cycles / core clock | no hardware for it | 11.84 | 3 |
 | HKDF, 32-byte session key (µs) | DWT cycles / core clock | 38.0 | | 3 |
 | SHA-256 of 2240 bytes, about one transcript (µs) | DWT cycles / core clock | 75.3 | | 3 |
-| HKDF + transcript hash (µs) | DWT cycles / core clock | | | 5 |
+| HKDF + transcript hash, median / max (µs) | DWT cycles / core clock | 111.9 / 112.4 | | 5 |
 | Peak stack, encapsulate (bytes) | Stack watermark | | 16952 | 3 |
 | Peak stack, decapsulate (bytes) | Stack watermark | | 21728 | 3 |
 | AES-256-CMAC sign per frame (µs) | DWT cycles / core clock | 4.85 | 11.33 | 3 |
@@ -18,9 +18,12 @@ Conditions: NUCLEO-C562RE, STM32C562RE at 144 MHz, instruction cache on, GCC 14.
 | ISO-TP, 1121 bytes A to B, median / max (ms) | DWT cycles / core clock | | 6.51 / 6.54 | 4 |
 | ISO-TP, 1121 bytes B to A, median / max (ms) | DWT cycles / core clock | | 6.47 / 6.50 | 4 |
 | ISO-TP, CAN FD frames per 1121-byte message | Counted on both boards | | 19 (18 data, 1 flow control) | 4 |
-| Handshake bus transfer (ms) | Timestamps at first and last frame | | | 5 |
-| Full handshake, power-up to CONFIRMED (ms) | GPIO toggles, logic analyser | | | 5 |
-| Peak stack during handshake (KB) | Stack watermark | | | 5 |
+| Handshake bus transfer, 5 messages, median / max (ms) | Sum of the send times, each until its last frame has left | | 13.41 / 13.44 | 5 |
+| CAN FD frames per handshake | Counted on both boards | | 41 | 5 |
+| Full handshake, REKEY to CONFIRMED on node A, median / max (ms) | DWT microseconds | | 60.68 / 60.70 | 5 |
+| Start of the program to CONFIRMED on node A, median / max (ms) | 1 ms system tick, node B already running | | 62 / 62 | 5 |
+| Full handshake, power-up to CONFIRMED (ms) | GPIO toggles, logic analyser | | | 7 |
+| Peak stack during handshake (KB) | Stack watermark, both nodes | | 21.6 | 5 |
 | Flash used by PQC code (KB) | Linker map | | | 7 |
 | End-to-end latency, ADC read to servo update (µs) | GPIO toggles, logic analyser | | | 7 |
 | CPU load at 50 frames/s (%) | Idle-loop counter | | | 7 |
@@ -71,3 +74,31 @@ Both boards, 2026-12-24, `tools/isotp_test.py`, log `captures/isotp_20261224_200
 - "Alone": no block limit and no minimum gap. "Both at once": flow control after every 4 consecutive
   frames and at least 200 µs between them, so it is slower for that reason too.
 - No other traffic was on the bus.
+
+## Phase 5 handshake
+
+Both boards, 2026-12-24, `tools/handshake_test.py`, 100 handshakes started with `REKEY`, log
+`captures/handshake_20261224_203304.txt` (not in git). 144 MHz; 500 kbit/s and 2 Mbit/s.
+
+| Step | Median | Min | Max |
+| --- | ---: | ---: | ---: |
+| Node A, encapsulate (cycles) | 1577851 | 1577753 | 1577967 |
+| Node A, decapsulate (cycles) | 1703243 | 1703181 | 1703270 |
+| Node A, transcript hash and HKDF (cycles) | 16095 | 16093 | 16150 |
+| Node B, encapsulate (cycles) | 1508211 | 1508130 | 1508328 |
+| Node B, decapsulate (cycles) | 1773604 | 1773550 | 1773667 |
+| Node B, transcript hash and HKDF (cycles) | 16109 | 16105 | 16179 |
+| Send HELLO, 33 bytes (µs) | 291 | 287 | 294 |
+| Send CT_A, 1121 bytes (µs) | 6500 | 6477 | 6518 |
+| Send CT_B, 1089 bytes (µs) | 6347 | 6323 | 6371 |
+| Send CONFIRM_A, 9 bytes (µs) | 137 | 135 | 140 |
+| Send CONFIRM_B, 9 bytes (µs) | 135 | 132 | 139 |
+| All five messages (µs) | 13412 | 13378 | 13436 |
+| REKEY to CONFIRMED, node A (µs) | 60683 | 60645 | 60703 |
+| HELLO received to CONFIRM_B sent, node B (µs) | 59656 | 59626 | 59678 |
+
+- A send time runs from the call that starts the message until its last frame has left.
+- The transcript is 2243 bytes. HKDF and the hash use the HASH block, ML-KEM is software.
+- Peak stack: 22128 bytes on each node, for the whole program, from the top of the stack.
+- "Start of the program" is where ST's start-up code begins the system tick. Supply ramp-up and the
+  reset itself are not included; that needs the logic analyser. Median and max of 20 resets.

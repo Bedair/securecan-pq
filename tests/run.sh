@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 run() { # <build dir> <SANITIZE value>
   cmake -S . -B "$1" -G Ninja -DSANITIZE="$2" >/dev/null
   cmake --build "$1"
-  ctest --test-dir "$1" --output-on-failure
+  ctest --test-dir "$1" --output-on-failure -j 4
 }
 
 run build OFF > >(sed 's/^/[normal]   /') 2>&1 & normal=$!

@@ -15,6 +15,7 @@
 #include "test_only_rng.h"
 
 static bool rng_fails;
+static unsigned calls_until_failure;
 
 void test_only_rng_reset(void)
 {
@@ -26,7 +27,16 @@ void test_only_rng_set_failure(bool fail)
   rng_fails = fail;
 }
 
+void test_only_rng_fail_once(unsigned call)
+{
+  calls_until_failure = call;
+}
+
 int randombytes(uint8_t *buf, size_t n)
 {
+  if (calls_until_failure > 0 && --calls_until_failure == 0)
+  {
+    return -1;
+  }
   return rng_fails ? -1 : notrandombytes(buf, n);
 }

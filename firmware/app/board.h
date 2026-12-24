@@ -25,4 +25,9 @@ uint32_t board_core_hz(void);
  * pointer, including interrupts that arrived meanwhile. Accurate to about 64 bytes. */
 uint32_t board_stack_peak(void (*fn)(void));
 
+/* Stack watermark of the whole program: paint once at the start of main(), then ask at any time for
+ * the most bytes used since, counted from the top of the stack. */
+void board_stack_paint(void);
+uint32_t board_stack_used(void);
+
 #endif
