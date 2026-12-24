@@ -40,9 +40,9 @@ The spec left these details open; they are now fixed as follows:
 | Transcript | Messages 1, 2 and 3 as sent, type bytes included |
 | Role in the confirmation | One byte, `A` or `B` in ASCII |
 | Confirmation tag | Leftmost 8 bytes of the CMAC |
-| Order | B sends CONFIRM_B only after CONFIRM_A was right. So if A has a session, B has the same one |
+| Order | B sends CONFIRM_B only after CONFIRM_A was right. So if A has a session, B has it too |
 | Time limit | 1 s per attempt. Node A starts the next attempt 1 s after the last one began |
-| Rekey, node A | Drops its session as soon as it starts |
+| Rekey, node A | Dropped its session as soon as it started. Since Phase 6 it keeps it until the new one is confirmed |
 | Rekey, node B | Keeps its session until the new one is confirmed. Otherwise a recorded HELLO could end it |
 
 - Shared secrets, the HKDF output and the unconfirmed key are cleared after use, and whenever an attempt
@@ -102,10 +102,5 @@ python tools/handshake_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b C
 
 ## Open point: node B restarts alone
 
-Node A cannot notice that node B has restarted, because the protocol has no message for it. Node B then
-stays in fail-safe until node A is restarted or gets a `REKEY`. The spec says that node B "retries every
-second" and that restarting *either* node gives a new handshake, so something is missing.
-
-Proposal for Phase 6: without a session, node B sends a one-byte message (type 6, REQUEST) on 0x701
-every second, and node A answers with a HELLO. The message is not authenticated. A forged one could make
-node A rekey, which costs availability but no secrecy; bus flooding is already out of scope.
+Node A could not notice that node B had restarted. **Solved in Phase 6** with the REQUEST message; see
+`phase6.md`.

@@ -116,19 +116,23 @@ foreach(role IN LISTS NODE_ROLE)
   firmware_program(securecan_${node}
     app/main.c
     app/node_${node}.c
+    $<$<STREQUAL:${node},a>:app/attack.c>
     app/port_cli.c
     app/port_crypto.c
     app/port_nvm.c
     lib/cli/cli.c
     lib/cmac_hw/cmac_hw.c
+    lib/freshness/freshness.c
     lib/handshake/handshake.c
     lib/isotp/isotp.c
     lib/kdf/kdf.c
     lib/nvm/nvm.c
     lib/nvm/prov.c
+    lib/secoc/secoc.c
     lib/trng/trng.c)
   target_include_directories(securecan_${node} PRIVATE
-    lib/cli lib/cmac lib/cmac_hw lib/handshake lib/isotp lib/kdf lib/nvm lib/secmem lib/trng)
+    lib/cli lib/cmac lib/cmac_hw lib/freshness lib/handshake lib/isotp lib/kdf lib/nvm lib/secmem
+    lib/secoc lib/trng)
   target_link_libraries(securecan_${node} PRIVATE mlkem)
   # Phase 2 link test. Run it with tools/link_test.py.
   firmware_program(link_${node} app/link_main.c)

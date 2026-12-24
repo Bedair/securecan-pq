@@ -45,6 +45,7 @@ function(add_unit_test name)
     ${FIRMWARE_DIR}/lib/cmac
     ${FIRMWARE_DIR}/lib/cmac_hw
     ${FIRMWARE_DIR}/lib/cmac_sw
+    ${FIRMWARE_DIR}/lib/freshness
     ${FIRMWARE_DIR}/lib/handshake
     ${FIRMWARE_DIR}/lib/isotp
     ${FIRMWARE_DIR}/lib/kdf
@@ -52,6 +53,7 @@ function(add_unit_test name)
     ${FIRMWARE_DIR}/lib/mlkem
     ${FIRMWARE_DIR}/lib/nvm
     ${FIRMWARE_DIR}/lib/secmem
+    ${FIRMWARE_DIR}/lib/secoc
     ${FIRMWARE_DIR}/lib/telemetry
     ${FIRMWARE_DIR}/lib/trng)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
@@ -74,6 +76,8 @@ set(KDF_SOURCES ${FIRMWARE_DIR}/lib/kdf/kdf.c kdf/test_only_sha256.c)
 add_unit_test(test_cmac cmac/test_cmac.c cmac/test_only_aes.c common/check_cmac.c ${CMAC_SOURCES})
 add_unit_test(test_kdf kdf/test_kdf.c common/check_hash.c ${KDF_SOURCES})
 
+add_unit_test(test_secoc secoc/test_secoc.c ${FIRMWARE_DIR}/lib/secoc/secoc.c
+  ${FIRMWARE_DIR}/lib/freshness/freshness.c ${CMAC_SOURCES} cmac/test_only_aes.c)
 add_unit_test(test_cli cli/test_cli.c ${FIRMWARE_DIR}/lib/cli/cli.c)
 add_unit_test(test_nvm nvm/test_nvm.c ${FIRMWARE_DIR}/lib/nvm/nvm.c ${FIRMWARE_DIR}/lib/nvm/prov.c
   ${KDF_SOURCES})

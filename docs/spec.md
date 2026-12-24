@@ -86,6 +86,9 @@ Security rests on two layers: a mutually authenticated ML-KEM-768 handshake that
 | Pretend to be a node during the handshake | Only the holder of the pinned ML-KEM decapsulation key can derive the session key | Unit test with a wrong static key |
 | Use a future quantum computer to recover a node’s long-term private key from its public key, then impersonate it | Long-term keys are ML-KEM-768, not ECDH or RSA | Design argument in the write-up |
 | Send frames with a far-future counter to burn the window | Acceptance window (max jump ahead) | Unit test |
+| Forge REQUEST to make Node A rekey again and again | Rate limit with backoff; the running session stays valid until a new one confirms | Unit test |
+
+Accepted limitation: REQUEST is not authenticated, because Node B has no key when it sends it. A forged REQUEST can trigger extra rekeys, at most one per 2 seconds. If it keeps coming, that soon drops to one per 32 seconds; an attacker who pauses for 10 seconds each time gets one per 10 seconds. It cannot reveal keys or break the running session. While it goes on, a restarted Node B may wait up to 32 seconds for its new session.
 
 Not covered, and stated as such in the write-up: bus flooding / error-frame DoS, physical key extraction from a captured board, a compromised node that holds the keys, side channels, and certification of the implementation.
 
@@ -104,7 +107,13 @@ Not covered, and stated as such in the write-up: bus flooding / error-frame DoS,
 5. Both derive `K_session = HKDF-SHA-256(salt = nonce_A ‖ nonce_B, IKM = ss_1 ‖ ss_2, info = "SecureCAN-PQ v1" ‖ SHA-256(transcript))`, 32 bytes, used as the AES-256 key.
 6. Key confirmation: each side sends `CMAC(K_session, role ‖ transcript hash)`. Application traffic starts only when both confirmations verify.
 
-Only B can open `ct_B` and only A can open `ct_A`, and the key needs both secrets, so each side is authenticated by the other. Each side’s fresh encapsulation randomness makes every session key new, so a replayed handshake cannot recreate an old key. A later leak of a long-term key would expose past sessions; an ephemeral ML-KEM key from A (+1184 bytes) adds forward secrecy as a stretch goal. Until a handshake completes, Node B stays in fail-safe and retries every second.
+Only B can open `ct_B` and only A can open `ct_A`, and the key needs both secrets, so each side is authenticated by the other. Each side’s fresh encapsulation randomness makes every session key new, so a replayed handshake cannot recreate an old key. A later leak of a long-term key would expose past sessions; an ephemeral ML-KEM key from A (+1184 bytes) adds forward secrecy as a stretch goal. Until a handshake completes, Node B stays in fail-safe.
+
+**Rekeying and REQUEST**
+
+- Make before break: each node keeps its current session until a new handshake confirms. Node B switches first, so it also accepts the previous session until the first valid frame under the new one arrives. A failed or replayed handshake therefore never interrupts the link.
+- Node A cannot notice that Node B has restarted. So while Node B has no session, it sends REQUEST (type 6, 1 byte) every second, and Node A answers with a new handshake.
+- Node A answers at most one REQUEST per 2 seconds. The gap doubles on every repeat, up to 32 seconds, and is reset after 10 seconds without a REQUEST. While a handshake is running, REQUEST is ignored.
 
 **Message authentication**
 
@@ -147,7 +156,7 @@ The Data ID is not transmitted; both nodes look it up from the CAN ID and includ
 | --- | --- | --- | --- | --- |
 | 0x100 | SPEED\_CMD (Data ID 0x0001) | A → B | Single frame, every 20 ms | uint16 speed 0–1000 ‰, uint8 flags (bit0 brake), uint8 reserved |
 | 0x700 | HS\_A2B | A → B | ISO-TP | 1-byte type + HELLO (`nonce_A`, 32 B), CT\_B (1088 B) or CONFIRM\_A (8 B); also A’s ISO-TP flow control for B→A transfers |
-| 0x701 | HS\_B2A | B → A | ISO-TP | 1-byte type + CT\_A with `nonce_B` (1120 B) or CONFIRM\_B (8 B); also B’s ISO-TP flow control for A→B transfers |
+| 0x701 | HS\_B2A | B → A | ISO-TP | 1-byte type + CT\_A with `nonce_B` (1120 B) or CONFIRM\_B (8 B), or REQUEST (type byte only); also B’s ISO-TP flow control for A→B transfers |
 
 Attack frames reuse ID 0x100, so the receiver cannot filter them by ID; it must rely on the tag and the counter.
 
@@ -177,6 +186,7 @@ Both nodes run one bare-metal code base (no RTOS) built with STM32CubeMX2, HAL2 
 
 - At boot (and on `REKEY`) runs the initiator side of the handshake; no application frames before both confirmations pass.
 - Then reads the potentiometer every 20 ms and sends a signed SPEED\_CMD.
+- Until the potentiometer and the servo are available, Node A sends a speed ramp (100 to 900 ‰ and back in 8 s), and on Node B LD1 shows the output: steady = brake or fail-safe, otherwise it blinks faster the higher the speed.
 - The user button cycles five modes: NORMAL → SPOOF → REPLAY → TAMPER → HS\_REPLAY → NORMAL. In every attack mode, legitimate frames keep flowing and attack traffic is injected on the same IDs.
 - SPOOF: speed 1000, brake set, tag made with a random attacker key, injected at 10 Hz.
 - REPLAY: resends the valid frame captured when the mode was entered, unchanged, at 10 Hz.
@@ -367,6 +377,11 @@ docs/                  spec.md, pinout.md, measurements.md, threat-model.md, pha
   K_session = HKDF-SHA-256(salt = nonce_A || nonce_B, IKM = ss_1 || ss_2,
   info = "SecureCAN-PQ v1" || SHA-256(transcript)), 32 bytes.
   Key confirmation = CMAC(K_session, role || transcript hash). No application frame before both confirm.
+- Rekeying is make-before-break on both nodes: each keeps its session until a new handshake confirms.
+  B also accepts the previous session until the first valid frame under the new one.
+- REQUEST (type 6, 1 byte, on 0x701): B sends it every 1 s while it has no session; A answers with a
+  handshake. A answers at most one per 2 s; the gap doubles on repeats, up to 32 s, and is reset after
+  10 s without a REQUEST. REQUEST is not authenticated: a forged one can only cause extra rekeys.
 - ML-KEM library: mlkem-native at a pinned release tag, ML-KEM-768 only, portable C backend.
   Never write or modify ML-KEM code yourself.
 - Message authentication: AES-256-CMAC (NIST SP 800-38B), built on the hardware AES block,

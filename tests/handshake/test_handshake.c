@@ -223,20 +223,24 @@ static void test_normal(void)
     run(100000);
     expect_confirmed(1);
     CHECK(node[A].reports == 1U && node[B].reports == 1U);
-    CHECK(node[A].last.frames == 41U && node[B].last.frames == 41U);
+    /* Node A also counts the REQUEST that node B sent when it started. */
+    CHECK(node[A].last.frames == 42U && node[B].last.frames == 41U);
     for (int n = A; n <= B; n++) {
         CHECK(node[n].last.send_cycles[0] > 0U && node[n].last.send_cycles[1] > 0U);
         CHECK((node[n].last.send_cycles[2] > 0U) == (n == A));
         CHECK(node[n].last.total_us > 10000U && node[n].last.total_us < 40000U);
     }
 
-    /* A rekey: node A drops its session at once, node B only when the new one is confirmed. */
+    /* A rekey: both nodes keep the session until the new one is confirmed. */
     memcpy(old_key, hs_session(&node[A].hs)->key, sizeof old_key);
     CHECK(hs_start(&node[A].hs, now));
-    CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) != NULL);
-    run(100000);
+    run(10000);
+    CHECK(node[A].hs.phase == HS_RUNNING && !hs_idle(&node[A].hs));
+    CHECK(same_session() && memcmp(old_key, hs_session(&node[A].hs)->key, sizeof old_key) == 0);
+    run(90000);
     expect_confirmed(1);
-    CHECK(node[A].last.session == 2U);
+    CHECK(node[A].last.session == 2U && hs_session_number(&node[A].hs) == 2U && hs_idle(&node[A].hs));
+    CHECK(node[A].last.frames == 41U && node[B].last.frames == 41U);
     CHECK(memcmp(old_key, hs_session(&node[A].hs)->key, sizeof old_key) != 0);
 
     run(5000000); /* Then nothing more happens */
@@ -488,6 +492,131 @@ static void test_interrupted(void)
     }
 }
 
+/* A rekey that fails at any message leaves node A its old session, and node B as well, except that
+ * node B has already changed over when only CONFIRM_B is lost. */
+static void test_failed_rekey(void)
+{
+    uint32_t old_key[8];
+
+    for (uint8_t message = HS_MSG_HELLO; message <= HS_MSG_CONFIRM_B; message++) {
+        init();
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        expect_confirmed(1);
+        memcpy(old_key, hs_session(&node[A].hs)->key, sizeof old_key);
+        fault.from = message == HS_MSG_CT_A || message == HS_MSG_CONFIRM_B ? B : A;
+        fault.message = message;
+        fault.frame = 0;
+        fault.lose = true;
+        fault.times = 2;
+        CHECK(hs_start(&node[A].hs, now));
+        run(1900000);
+        CHECK(fault.times == 0U && node[A].last.result == HS_TIMEOUT);
+        CHECK(memcmp(hs_session(&node[A].hs)->key, old_key, sizeof old_key) == 0);
+        CHECK(same_session() == (message != HS_MSG_CONFIRM_B));
+        run(200000);
+        expect_confirmed(3);
+        CHECK(memcmp(hs_session(&node[A].hs)->key, old_key, sizeof old_key) != 0);
+    }
+}
+
+/* Node B restarts alone: its REQUEST makes node A start a handshake. */
+static void test_request(void)
+{
+    init();
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    run(20000000);
+    CHECK(node[A].reports == 1U);
+    power_up(B);
+    run(100000);
+    CHECK(same_session() && node[A].last.session == 2U && node[B].last.session == 1U);
+
+    /* Again soon after: within the gap, then answered. */
+    power_up(B);
+    run(1500000);
+    CHECK(hs_session(&node[B].hs) == NULL && node[A].last.session == 2U);
+    run(1000000);
+    CHECK(same_session() && node[A].last.session == 3U);
+
+    /* Node B asks once per second, also when nobody answers. */
+    init();
+    node[A].off = true;
+    run(5500000);
+    CHECK(node[B].tp.stats.frames_sent == 6U && node[B].reports == 0U);
+
+    /* A node A without keys does not answer. */
+    node[A].off = false;
+    run(3000000);
+    CHECK(node[A].reports == 0U && node[B].tp.stats.frames_sent == 9U);
+}
+
+/* An attacker sends REQUEST for two minutes: few rekeys, and never a moment without a session. */
+static void forge_requests(uint32_t period_us, uint32_t seconds, uint32_t least_gap_us)
+{
+    static const can_frame_t request = {.id = 0x701, .len = 8, .data = {0x01, HS_MSG_REQUEST}};
+    uint32_t last = 0;
+    uint32_t sessions = node[A].hs.session_count;
+    uint32_t next = now;
+
+    for (uint32_t t = 0; t < seconds * 100U; t++) {
+        uint32_t before = node[A].hs.started;
+
+        if ((int32_t)(now - next) >= 0) {
+            next += period_us;
+            (void)isotp_handle_frame(&node[A].tp, &request, now);
+        }
+        run(10000);
+        CHECK(hs_session(&node[A].hs) != NULL && hs_session(&node[B].hs) != NULL);
+        if (node[A].hs.started != before) {
+            CHECK(last == 0U || node[A].hs.started - last >= least_gap_us);
+            last = node[A].hs.started;
+        }
+    }
+    run(200000);
+    CHECK(same_session());
+    CHECK(node[A].hs.session_count > sessions);
+}
+
+static void test_forged_requests(void)
+{
+    uint32_t sessions;
+
+    init();
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    /* Every 500 ms: answered at 0, 2, 6, 14, 30, 62, 94 s. */
+    forge_requests(500000, 100, HS_REQUEST_GAP_US);
+    CHECK(node[A].hs.session_count == 1U + 7U);
+    CHECK(node[A].hs.request_gap == HS_REQUEST_MAX_US);
+    run(11000000); /* Quiet: starts anew */
+    sessions = node[A].hs.session_count;
+    forge_requests(100000, 1, HS_REQUEST_GAP_US);
+    CHECK(node[A].hs.session_count == sessions + 1U);
+    CHECK(node[A].hs.request_gap == HS_REQUEST_GAP_US);
+
+    /* Node B ignores a REQUEST, node A one of the wrong length. */
+    run(11000000);
+    sessions = node[A].hs.session_count;
+    static const uint8_t request[2] = {HS_MSG_REQUEST, 0};
+    uint32_t reports = node[B].reports;
+    CHECK(isotp_send(&node[A].tp, request, 1, now));
+    CHECK(isotp_send(&node[B].tp, request, 2, now));
+    run(200000);
+    CHECK(node[B].reports == reports && node[B].hs.phase == HS_DONE);
+    CHECK(node[A].hs.session_count == sessions);
+
+    /* After a handshake that came to nothing, node B still has its session and does not ask. */
+    static const uint8_t hello[HS_HELLO_LEN] = {HS_MSG_HELLO};
+    CHECK(isotp_send(&node[A].tp, hello, sizeof hello, now));
+    run(1500000);
+    CHECK(node[B].hs.phase == HS_WAITING && hs_session(&node[B].hs) != NULL);
+    uint32_t frames = node[B].tp.stats.frames_sent;
+    run(5000000);
+    CHECK(node[B].tp.stats.frames_sent == frames && node[A].hs.session_count == sessions);
+}
+
 /* One node starts late, or restarts. */
 static void test_power_up(void)
 {
@@ -600,6 +729,9 @@ int main(void)
     test_replay();
     test_unexpected_messages();
     test_interrupted();
+    test_failed_rekey();
+    test_request();
+    test_forged_requests();
     test_power_up();
     test_trng_failure();
     test_hardware_faults();

@@ -9,11 +9,14 @@
  *   H = SHA-256(HELLO || CT_A || CT_B), the messages as sent, type bytes included
  *   K = HKDF-SHA-256(salt = nonce_A || nonce_B, IKM = ss_1 || ss_2, info = "SecureCAN-PQ v1" || H)
  *
- * B sends CONFIRM_B only after CONFIRM_A was right, so when A has a session, B has the same one.
+ * B sends CONFIRM_B only after CONFIRM_A was right, so when A has a session, B has it as well.
  *
- * Node A tries again every HS_RETRY_US until a handshake succeeds. It gives up its old session when
- * it starts. Node B keeps its confirmed session until a new handshake is confirmed: otherwise anyone
- * could end it with a recorded HELLO.
+ * Node A tries again every HS_RETRY_US until a handshake succeeds. Both nodes keep their session until
+ * a new one is confirmed. B changes over first; if CONFIRM_B is lost, A stays with the old session, so
+ * B must go on accepting that one until it sees the new one in use (lib/secoc does this).
+ *
+ * While node B has no session, it sends REQUEST (type 6, 1 byte) every HS_REQUEST_US, and node A
+ * starts a handshake. REQUEST is not authenticated, so A limits how often it answers.
  *
  * Main loop only. A step can take over 20 ms (ML-KEM) and needs about 22 KB of stack. */
 #ifndef HANDSHAKE_H
@@ -31,6 +34,11 @@
 #define HS_TAG_BYTES   8U
 #define HS_RETRY_US    1000000U /* From one attempt of node A to the next; also each attempt's limit */
 
+#define HS_REQUEST_US       1000000U  /* Node B: from one REQUEST to the next */
+#define HS_REQUEST_GAP_US   2000000U  /* Node A: least time between two answers; doubles on repeats */
+#define HS_REQUEST_MAX_US   32000000U /* ... up to this */
+#define HS_REQUEST_QUIET_US 10000000U /* Without a REQUEST for this long, the gap starts anew */
+
 #define HS_HELLO_LEN   (1U + HS_NONCE_BYTES)
 #define HS_CT_A_LEN    (1U + MLKEM_CT_BYTES + HS_NONCE_BYTES)
 #define HS_CT_B_LEN    (1U + MLKEM_CT_BYTES)
@@ -42,7 +50,8 @@ enum { /* Type byte */
     HS_MSG_CT_A = 2,
     HS_MSG_CT_B = 3,
     HS_MSG_CONFIRM_A = 4,
-    HS_MSG_CONFIRM_B = 5
+    HS_MSG_CONFIRM_B = 5,
+    HS_MSG_REQUEST = 6
 };
 
 typedef enum {
@@ -91,6 +100,7 @@ typedef struct { /* Private */
     uint8_t ct_a[HS_CT_A_LEN];
     uint8_t ct_b[HS_CT_B_LEN];
     uint8_t ss_1[MLKEM_SS_BYTES]; /* Node B: kept from CT_A until CT_B */
+    uint8_t confirm_a[HS_CONFIRM_LEN]; /* Node A: as sent */
     uint8_t transcript_hash[KDF_HASH_BYTES];
     cmac_hw_t pending; /* New key, not confirmed yet */
     cmac_hw_t session; /* Confirmed key */
@@ -99,12 +109,18 @@ typedef struct { /* Private */
     hs_report_t current;
     hs_report_t finished;
     bool report_ready;
+    bool requested;            /* Node B: at least one REQUEST sent */
+    uint32_t request_sent;     /* Node B: when */
+    uint32_t request_seen;     /* Node A: latest REQUEST */
+    uint32_t request_answered; /* Node A: latest one answered */
+    uint32_t request_gap;      /* Node A: 0 = the next one is answered at once */
 } hs_t;
 
 /* Node B then waits for a HELLO; node A does nothing before hs_start(). */
 void hs_init(hs_t *hs, const hs_config_t *config);
 
-/* Node A: drops the session and starts a handshake, now. False on node B. */
+/* Node A: starts a handshake, now. The session stays until the new one is confirmed. False on
+ * node B. */
 bool hs_start(hs_t *hs, uint32_t now_us);
 
 /* Drops the session and all secrets, and stops. */
@@ -115,6 +131,15 @@ void hs_poll(hs_t *hs, uint32_t now_us);
 
 /* The confirmed session key, or NULL. Without one, no application frame may be sent or accepted. */
 const cmac_hw_t *hs_session(const hs_t *hs);
+
+/* Confirmed handshakes since hs_init(). When it changes, hs_session() is a new key. */
+uint32_t hs_session_number(const hs_t *hs);
+
+/* Node A: no handshake is running or waiting to be repeated. */
+bool hs_idle(const hs_t *hs);
+
+/* Node A: HELLO, CT_B or CONFIRM_A as last sent. All of them are public. */
+const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len);
 
 /* Takes the report of the latest finished attempt. False if there is no new one. */
 bool hs_take_report(hs_t *hs, hs_report_t *report);

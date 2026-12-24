@@ -28,7 +28,10 @@ Conditions: NUCLEO-C562RE, STM32C562RE at 144 MHz, instruction cache on, GCC 14.
 | End-to-end latency, ADC read to servo update (µs) | GPIO toggles, logic analyser | | | 7 |
 | CPU load at 50 frames/s (%) | Idle-loop counter | | | 7 |
 | Bus load at 50 frames/s (%) | Bit-time calculation, checked on analyser | | | 7 |
-| Attack frames rejected (%) | Telemetry counters | | | 7 |
+| Attack frames rejected, four attacks of 60 s, PROTECTED (%) | Telemetry counters, 2258 of 2258 | 100 | | 6 |
+| Normal frames rejected during the attacks (%) | Freshness counters, 0 of 12101 | 0 | | 6 |
+| Verify a received SPEED_CMD, median / max (µs) | DWT cycles / core clock | 6.57 / 15.17 | | 6 |
+| Fail-safe after the last valid frame, max of 10 interruptions (ms) | DWT microseconds, node cut off by `CUT` | | 200.0 | 6 |
 
 ## Phase 3 cycle counts
 
@@ -102,3 +105,21 @@ Both boards, 2026-12-24, `tools/handshake_test.py`, 100 handshakes started with 
 - Peak stack: 22128 bytes on each node, for the whole program, from the top of the stack.
 - "Start of the program" is where ST's start-up code begins the system tick. Supply ramp-up and the
   reset itself are not included; that needs the logic analyser. Median and max of 20 resets.
+
+## Phase 6 secured link
+
+Both boards, 2026-12-24, `tools/attack_test.py`, logs `captures/attack_20261224_210840.txt` (attacks),
+`attack_20261224_211924.txt` (restarts) and `attack_20261224_205547.txt` (interruptions), not in git.
+
+| Node B, verify one frame | Frames | Median (cycles) | Min | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Accepted | 24879 | 946 | 946 | 2184 |
+| `BAD_TAG` | 3316 | 909 | 909 | 959 |
+| `STALE` | 1200 | 938 | 938 | 951 |
+
+- The time covers building the MAC input, the CMAC and the counter check. The maximum includes any
+  interrupt that arrived, and a second CMAC or clearing the old session during a rekey.
+- Peak stack in the attack test: 22136 bytes on each node.
+- With the secured frames also on the bus, 100 handshakes took 60.99 ms median, 61.09 ms max from REKEY to
+  CONFIRMED on node A (`captures/handshake_20261224_211738.txt`). The Phase 5 figures above are without
+  other traffic.

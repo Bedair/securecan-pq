@@ -154,6 +154,9 @@ static hs_result_t send_message(hs_t *hs, uint8_t type, uint32_t now_us)
                           HS_TAG_BYTES)) {
             return HS_ERR_CRYPTO;
         }
+        if (is_a) {
+            memcpy(hs->confirm_a, confirm, sizeof confirm);
+        }
     }
     hs->send_start = hs->config.cycles();
     return isotp_send(hs->config.tp, msg, len, now_us) ? HS_OK : HS_ERR_SEND;
@@ -292,8 +295,44 @@ static size_t message_len(uint8_t type)
         case HS_MSG_CONFIRM_A:
         case HS_MSG_CONFIRM_B:
             return HS_CONFIRM_LEN;
+        case HS_MSG_REQUEST:
+            return 1;
         default:
             return 0; /* No message has this length */
+    }
+}
+
+/* Node A: true if this REQUEST is to be answered. */
+static bool accept_request(hs_t *hs, uint32_t now_us)
+{
+    hs->request_seen = now_us;
+    if (hs->phase != HS_DONE ||
+        (hs->request_gap > 0U && now_us - hs->request_answered < hs->request_gap)) {
+        return false;
+    }
+    if (hs->request_gap == 0U) {
+        hs->request_gap = HS_REQUEST_GAP_US;
+    } else if (hs->request_gap < HS_REQUEST_MAX_US) {
+        hs->request_gap *= 2U;
+    }
+    hs->request_answered = now_us;
+    return true;
+}
+
+static void poll_requests(hs_t *hs, uint32_t now_us)
+{
+    static const uint8_t REQUEST = HS_MSG_REQUEST;
+
+    if (hs->config.initiator) {
+        /* The quiet time is longer than the least gap, so that one is always kept. */
+        if (hs->request_gap > 0U && now_us - hs->request_seen >= HS_REQUEST_QUIET_US) {
+            hs->request_gap = 0;
+        }
+    } else if (hs->phase == HS_WAITING && !hs->session.ready &&
+               (!hs->requested || now_us - hs->request_sent >= HS_REQUEST_US) &&
+               isotp_send(hs->config.tp, &REQUEST, 1U, now_us)) {
+        hs->requested = true;
+        hs->request_sent = now_us;
     }
 }
 
@@ -309,6 +348,13 @@ static void poll_receiving(hs_t *hs, uint32_t now_us)
         return;
     }
     type = msg[0];
+    if (type == HS_MSG_REQUEST && len == message_len(type) && hs->config.initiator) {
+        isotp_release(hs->config.tp, now_us);
+        if (accept_request(hs, now_us)) {
+            (void)hs_start(hs, now_us);
+        }
+        return;
+    }
     /* Node B answers a HELLO at any time; everything else must be the next message. */
     if (hs->phase == HS_STOPPED || len != message_len(type) ||
         !(type == hs->expected || (type == HS_MSG_HELLO && !hs->config.initiator))) {
@@ -362,7 +408,6 @@ bool hs_start(hs_t *hs, uint32_t now_us)
     if (!hs->config.initiator) {
         return false;
     }
-    cmac_hw_clear(&hs->session);
     begin_attempt(hs, now_us);
     result = send_hello(hs);
     if (result != HS_OK) {
@@ -390,11 +435,38 @@ void hs_poll(hs_t *hs, uint32_t now_us)
     if (hs->phase == HS_WAITING && hs->config.initiator && now_us - hs->started >= HS_RETRY_US) {
         (void)hs_start(hs, now_us);
     }
+    poll_requests(hs, now_us);
 }
 
 const cmac_hw_t *hs_session(const hs_t *hs)
 {
     return hs->session.ready ? &hs->session : NULL;
+}
+
+uint32_t hs_session_number(const hs_t *hs)
+{
+    return hs->session_count;
+}
+
+bool hs_idle(const hs_t *hs)
+{
+    return hs->phase == HS_DONE || hs->phase == HS_STOPPED;
+}
+
+const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len)
+{
+    *len = message_len(type);
+    switch (type) {
+        case HS_MSG_HELLO:
+            return hs->hello;
+        case HS_MSG_CT_B:
+            return hs->ct_b;
+        case HS_MSG_CONFIRM_A:
+            return hs->confirm_a;
+        default:
+            *len = 0;
+            return NULL;
+    }
 }
 
 bool hs_take_report(hs_t *hs, hs_report_t *out)

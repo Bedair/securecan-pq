@@ -110,8 +110,8 @@ To repeat it: `python tools/link_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> 
 the serial numbers from `STM32_Programmer_CLI -l stlink`. It flashes both boards and prints PASSED or
 FAILED.
 
-**Not tested on the boards:** bus-off recovery tested on host only, to be verified on boards in Phase 6
-(fail-safe demo).
+**Bus-off recovery** was tested on the host only in this phase. In Phase 6 it was verified on node A's board
+with the CAN transceiver put in standby (see `phase6.md`). Pulling the real cable is still to be done.
 
 ## Problem found: missing termination
 

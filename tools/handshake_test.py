@@ -22,7 +22,8 @@ from link_test import ROOT, flash
 
 FRAMES = 41
 MHZ = 144
-MUST_BE_ZERO = ("tp_err", "trng", "err", "last", "tec", "rec", "boff", "full", "ovf", "hwlost", "drop")
+# Judged from after start-up: node B's first REQUESTs find nobody on the bus to acknowledge them.
+MUST_NOT_CHANGE = ("tp_err", "trng", "err", "boff", "full", "ovf", "hwlost", "drop")
 
 
 class Board:
@@ -37,6 +38,7 @@ class Board:
         *lines, self.pending = (self.pending + self.port.read(65536)).split(b"\n")
         for raw in lines:
             text = raw.decode("ascii", "replace").strip()
+            text = text[max(text.rfind('{"n":'), 0):]  # after a reset: half a line, then a new one
             self.log.write(f"{time.time():.3f} {self.name} {text}\n")
             try:
                 message = json.loads(text)
@@ -76,8 +78,21 @@ def show(what, values):
           f"max {max(values):9.3f}")
 
 
+def diag(board):
+    board.send("STATS")
+    return board.wait("diag", 2)
+
+
+def changes(board, before):
+    """The board's counters now, and those that should not have moved but did."""
+    now = diag(board)
+    return now, [f"node {board.name}: {key} went from {before[key]} to {now[key]}"
+                 for key in MUST_NOT_CHANGE if now[key] != before[key]]
+
+
 def test_rekey(a, b, count, problems):
     results = {"A": [], "B": []}
+    before = {board.name: diag(board) for board in (a, b)}
     for i in range(count):
         a.clear()
         b.clear()
@@ -103,13 +118,9 @@ def test_rekey(a, b, count, problems):
     show("REKEY to CONFIRMED, node A", [m["total_us"] / 1000 for m in results["A"]])
     show("HELLO to CONFIRM_B sent, node B", [m["total_us"] / 1000 for m in results["B"]])
     for board in (a, b):
-        board.send("STATS")
-        s = board.wait("stat", 2)
-        if s is None:
-            problems.append(f"node {board.name}: no STATS")
-            continue
-        print(f"  node {board.name}: peak stack {s['stack']} bytes")
-        problems += [f"node {board.name}: {key}={s[key]}" for key in MUST_BE_ZERO if s[key] != 0]
+        s, changed = changes(board, before[board.name])
+        print(f"  node {board.name}: peak stack {s['stack']} bytes, bus errors at start-up {s['err']}")
+        problems += changed
         if s["session"] != 1:
             problems.append(f"node {board.name}: no session at the end")
 

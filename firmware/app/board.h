@@ -2,6 +2,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Runs the CubeMX2 initialisation and starts the cycle counter. Never returns if it fails. */
@@ -9,6 +10,14 @@ void board_init(void);
 
 /* Toggles LD1 every half_period_ms; call from the main loop. */
 void board_blink(uint32_t half_period_ms);
+
+void board_led(bool on); /* LD1, directly */
+
+/* User button B1: true once per press, debounced. Call from the main loop. */
+bool board_button_pressed(void);
+
+/* Standby cuts this node off the CAN bus, as if the cable were pulled. */
+void board_can_standby(bool standby);
 
 uint32_t board_millis(void);
 

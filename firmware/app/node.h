@@ -1,17 +1,43 @@
-/* What differs between the nodes. node_a.c and node_b.c both define it; the build links one. */
+/* What differs between the nodes. node_a.c and node_b.c both define it; the build links one.
+ * Main loop only. */
 #ifndef NODE_H
 #define NODE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+#include "can_link.h"
+#include "handshake.h"
+#include "isotp.h"
+
+#define SPEED_CMD_PERIOD_MS 20U
+#define SPEED_MAX           1000U /* Per mille */
+#define SPEED_FLAG_BRAKE    0x01U
+
 typedef struct {
-    char name[2];      /* "A" or "B" */
-    bool initiator;    /* Starts the handshake */
-    uint32_t hs_tx_id; /* All ISO-TP frames this node sends */
-    uint32_t hs_rx_id; /* All ISO-TP frames of the peer */
+    char name[2];       /* "A" or "B" */
+    bool initiator;     /* Starts the handshake */
+    uint32_t hs_tx_id;  /* All ISO-TP frames this node sends */
+    uint32_t rx_ids[2]; /* The first one: all ISO-TP frames of the peer */
+    size_t rx_id_count;
 } node_t;
 
 extern const node_t NODE;
+
+/* A new session was confirmed, or NULL: there is none any more. */
+void node_set_session(const hs_t *hs);
+
+/* A frame that does not belong to the handshake. */
+void node_receive(const can_frame_t *frame);
+
+/* Returns true to ask for a rekey. */
+bool node_poll(const hs_t *hs, isotp_t *tp);
+
+/* The MODE command. False if there is no such mode. */
+bool node_set_mode(const char *name);
+
+/* Counters, every 250 ms. */
+void node_report(void);
 
 #endif

@@ -1,7 +1,7 @@
 /* SecureCAN PQ - entry point, shared by both nodes. The build links node_a.c or node_b.c.
  *
- * Phase 5: handshake at power-up and on REKEY, provisioning. Without a confirmed session the node
- * is in fail-safe; no application frame exists yet. */
+ * Common to both: handshake, provisioning, commands, telemetry. What a node does with its session is
+ * in node_a.c and node_b.c. */
 #include <stddef.h>
 
 #include "board.h"
@@ -17,8 +17,14 @@
 #include "telemetry.h"
 #include "trng.h"
 
+#define REPORT_PERIOD_MS 250U
+#define MAX_CUT_MS       120000U
+
 static isotp_t tp;
 static hs_t hs;
+static uint32_t session_number; /* The one the node works with */
+static uint32_t cut_start_ms;
+static uint32_t cut_ms; /* 0: not cut off */
 
 /* --- Telemetry. Never pass key material here. --- */
 
@@ -68,6 +74,8 @@ static nvm_status_t start_with_stored_keys(void)
     const nvm_keys_t *keys;
     nvm_status_t status = nvm_load(NODE.name[0], &keys);
 
+    node_set_session(NULL);
+    session_number = 0;
     if (status == NVM_OK) {
         const hs_config_t config = {.initiator = NODE.initiator,
                                     .own_dk = keys->own_dk,
@@ -120,7 +128,7 @@ static void run_stats(const char *args)
     (void)args;
     can_link_get_stats(&can);
     isotp_get_stats(&tp, &iso);
-    telemetry_begin("stat");
+    telemetry_begin("diag");
     telemetry_uint("ms", board_millis());
     telemetry_uint("session", hs_session(&hs) != NULL ? 1U : 0U);
     telemetry_uint("stack", board_stack_used());
@@ -138,13 +146,47 @@ static void run_stats(const char *args)
     (void)telemetry_end();
 }
 
+static void run_mode(const char *args)
+{
+    bool ok = node_set_mode(args);
+
+    report_cli("MODE", ok, ok ? "OK" : "UNKNOWN");
+}
+
+/* CUT <ms>: off the bus for that long, as if the cable were pulled. */
+static void run_cut(const char *args)
+{
+    uint32_t ms = 0;
+
+    while (*args >= '0' && *args <= '9' && ms <= MAX_CUT_MS) {
+        ms = ms * 10U + (uint32_t)(*args++ - '0');
+    }
+    if (*args != '\0' || ms == 0U || ms > MAX_CUT_MS) {
+        report_cli("CUT", false, "BAD_TIME");
+        return;
+    }
+    cut_ms = ms;
+    cut_start_ms = board_millis();
+    board_can_standby(true);
+    report_cli("CUT", true, "START");
+}
+
+static void poll_cut(void)
+{
+    if (cut_ms > 0U && board_millis() - cut_start_ms >= cut_ms) {
+        cut_ms = 0;
+        board_can_standby(false);
+        report_cli("CUT", true, "END");
+    }
+}
+
 static void reject_command(const char *why)
 {
     report_cli("?", false, why);
 }
 
 static const cli_command_t COMMANDS[] = {
-    {"PROV", run_prov}, {"REKEY", run_rekey}, {"STATS", run_stats}};
+    {"PROV", run_prov}, {"REKEY", run_rekey}, {"STATS", run_stats}, {"MODE", run_mode}, {"CUT", run_cut}};
 
 /* --- Main loop --- */
 
@@ -156,9 +198,16 @@ static void poll_link(void)
 
     /* A complete message is taken before the next frame is looked at. */
     while (isotp_received(&tp, &len) == NULL && can_link_receive(&frame)) {
-        (void)isotp_handle_frame(&tp, &frame, board_micros());
+        if (!isotp_handle_frame(&tp, &frame, board_micros())) {
+            node_receive(&frame);
+        }
     }
     hs_poll(&hs, board_micros());
+    if (hs_session_number(&hs) != session_number) {
+        /* Before the next frame is looked at: it may already use the new key. */
+        session_number = hs_session_number(&hs);
+        node_set_session(&hs);
+    }
     isotp_poll(&tp, board_micros());
     if (hs_take_report(&hs, &report)) {
         report_handshake(&report);
@@ -167,12 +216,12 @@ static void poll_link(void)
 
 int main(void)
 {
-    const uint32_t rx_ids[] = {NODE.hs_rx_id};
     const isotp_config_t tp_config = {.send = can_link_send,
                                       .tx_idle = can_link_tx_idle,
                                       .tx_id = NODE.hs_tx_id,
-                                      .rx_id = NODE.hs_rx_id};
+                                      .rx_id = NODE.rx_ids[0]};
     uint32_t last_can_poll = 0;
+    uint32_t last_report = 0;
     bool crypto_ok;
     bool can_ok;
     bool cli_ok;
@@ -184,7 +233,7 @@ int main(void)
     cli_init(COMMANDS, sizeof COMMANDS / sizeof COMMANDS[0], reject_command);
     cli_ok = port_cli_start();
     crypto_ok = port_crypto_init();
-    can_ok = can_link_init(CAN_LINK_NORMAL, rx_ids, 1U);
+    can_ok = can_link_init(CAN_LINK_NORMAL, NODE.rx_ids, NODE.rx_id_count);
     isotp_init(&tp, &tp_config);
     hs_init(&hs, &(hs_config_t){.initiator = NODE.initiator, .tp = &tp, .cycles = board_cycles});
     hs_stop(&hs);
@@ -201,13 +250,20 @@ int main(void)
 
     for (;;) {
         poll_link();
+        if (node_poll(&hs, &tp) && hs_idle(&hs) && hs_session(&hs) != NULL) {
+            (void)hs_start(&hs, board_micros());
+        }
         cli_poll();
+        poll_cut();
         prov_poll(board_millis());
         if (board_millis() != last_can_poll) {
             last_can_poll = board_millis();
             can_link_poll();
         }
+        if (board_millis() - last_report >= REPORT_PERIOD_MS) {
+            last_report = board_millis();
+            node_report();
+        }
         telemetry_poll();
-        board_blink(hs_session(&hs) != NULL ? 500U : 100U); /* Fast: no session, fail-safe */
     }
 }
