@@ -2,8 +2,7 @@
  * effect. The button and the MODE command switch the protection off and on; the handshake and the
  * fail-safe stay.
  *
- * LD1 stands in for the servo and the brake LED: steady on = brake or fail-safe, otherwise it blinks,
- * the faster the higher the speed. */
+ * LD1 is the brake light: steady on = brake, off = no brake, fast blinking = fail-safe. */
 #include <string.h>
 
 #include "board.h"
@@ -11,7 +10,8 @@
 #include "secoc.h"
 #include "telemetry.h"
 
-#define FAIL_SAFE_US 200000U /* Without a valid frame */
+#define FAIL_SAFE_US       200000U /* Without a valid frame */
+#define FAIL_SAFE_BLINK_MS 100U    /* Half a period */
 
 const node_t NODE = {.name = "B",
                      .initiator = false,
@@ -28,7 +28,7 @@ static uint32_t verdicts[SECOC_NO_SESSION + 1U];
 static uint32_t acted_on_bad;
 static uint32_t fail_safes;
 
-/* --- Actuator --- */
+/* --- Actuator: a speed, for the dashboard only, and the brake light --- */
 
 static uint16_t applied_speed;
 static bool applied_brake = true;
@@ -41,14 +41,14 @@ static void actuate(uint16_t speed, bool brake)
 
 static void poll_actuator(void)
 {
-    if (applied_brake) {
-        board_led(true);
+    if (fail_safe) {
+        board_blink(FAIL_SAFE_BLINK_MS);
     } else {
-        board_blink(500U - applied_speed * 450U / SPEED_MAX);
+        board_led(applied_brake);
     }
 }
 
-/* --- Fail-safe: neutral and brake --- */
+/* --- Fail-safe: speed 0 and brake --- */
 
 static void report_fail_safe(const char *why, uint32_t gap_us)
 {

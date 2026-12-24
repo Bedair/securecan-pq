@@ -1,5 +1,5 @@
-/* Node A: sensor and attacker. Sends a signed SPEED_CMD every 20 ms while it has a session. The button
- * and the MODE command select the attack that runs alongside.
+/* Node A: sensor and attacker. Sends a signed SPEED_CMD every 20 ms while it has a session. The user
+ * button is the brake pedal. The MODE command selects the attack that runs alongside.
  *
  * LD1: blinks slowly in NORMAL, faster during an attack, very fast without a session. */
 #include <string.h>
@@ -21,9 +21,10 @@ static freshness_tx_t counter;
 static uint32_t last_send_ms;
 static uint32_t frames_sent;
 static uint16_t speed;
+static bool brake;
 
-/* Stands in for the potentiometer: from 100 to 900 and back in 8 s. It never reaches 1000 and never
- * brakes, so only an attack does. */
+/* Stands in for the potentiometer: from 100 to 900 and back in 8 s. It never reaches 1000, so
+ * only an attack does. */
 static uint16_t read_speed(void)
 {
     uint32_t t = board_millis() % 8000U;
@@ -40,6 +41,7 @@ static void send_speed(void)
     speed = read_speed();
     payload[0] = (uint8_t)speed;
     payload[1] = (uint8_t)(speed >> 8);
+    payload[2] = brake ? SPEED_FLAG_BRAKE : 0U;
     /* A counter is used up only if the controller takes the frame. So the counter stands still while
      * the bus is down, and node B's window still fits afterwards. */
     if (freshness_tx_peek(&counter, &value) &&
@@ -75,10 +77,7 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
 {
     bool rekey = false;
 
-    if (board_button_pressed()) {
-        (void)attack_set_mode((attack_mode_t)((attack_mode() + 1U) % ATTACK_COUNT));
-        report_mode();
-    }
+    brake = board_button_held();
     if (session != NULL) {
         uint32_t now_ms = board_millis();
         uint32_t value;
@@ -89,9 +88,10 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
                                ? last_send_ms + SPEED_CMD_PERIOD_MS
                                : now_ms;
             send_speed();
+            (void)freshness_tx_peek(&counter, &value);
+            rekey = attack_poll(hs, tp, value);
         }
-        (void)freshness_tx_peek(&counter, &value);
-        rekey = attack_poll(hs, tp, value) || freshness_tx_needs_rekey(&counter);
+        rekey = rekey || freshness_tx_needs_rekey(&counter);
     }
     board_blink(session == NULL ? 50U : attack_mode() == ATTACK_NONE ? 500U : 200U);
     return rekey;
@@ -119,5 +119,6 @@ void node_report(void)
     telemetry_uint("atk", attack_frames_sent());
     telemetry_uint("atk_hs", attack_handshakes_sent());
     telemetry_uint("spd", speed);
+    telemetry_uint("brk", brake ? 1U : 0U);
     (void)telemetry_end();
 }

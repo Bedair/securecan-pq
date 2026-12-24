@@ -15,7 +15,7 @@ SecureCAN PQ shows quantum-safe, end-to-end authenticated CAN FD messaging betwe
 - Creativity and innovation: post-quantum key agreement over CAN FD on an entry-level MCU, shown as a live before/after attack demo.
 - Technical excellence: ML-KEM-768 split across CAN FD frames with ISO-TP, HKDF key derivation, hardware AES-256-CMAC, all measured against a software baseline.
 - Functionality and practicality: maps to UNECE R155, AUTOSAR SecOC and the coming PQC migration of long-lived vehicles.
-- Aesthetics and UX: a servo that visibly obeys or ignores attacks, plus a live dashboard showing the handshake and every frame in green or red.
+- Aesthetics and UX: a brake light that visibly obeys or ignores attacks, plus a live dashboard showing the handshake and every frame in green or red.
 - Documentation: threat model, handshake protocol, frame format, measurements and limitations on Elektor Labs.
 
 **In scope:** two NUCLEO-C562RE nodes on one CAN FD bus; a mutually authenticated ML-KEM-768 handshake over ISO-TP at every boot; HKDF-SHA-256 session key; AES-256-CMAC tag + freshness counter; spoof, replay, tamper and handshake-replay attacks; protection on/off toggle; PC dashboard over USB virtual COM; measured performance.
@@ -26,23 +26,23 @@ SecureCAN PQ shows quantum-safe, end-to-end authenticated CAN FD messaging betwe
 
 ## System architecture
 
-Two identical NUCLEO-C562RE boards share one CAN FD bus: Node A signs and sends, and can also inject attacks; Node B verifies every frame before it touches the servo. At every power-up they first run an ML-KEM-768 handshake over the same bus to agree a session key. Security is end to end, as in AUTOSAR SecOC, so no gateway is needed.
+Two identical NUCLEO-C562RE boards share one CAN FD bus: Node A signs and sends, and can also inject attacks; Node B verifies every frame before it touches the brake light. At every power-up they first run an ML-KEM-768 handshake over the same bus to agree a session key. Security is end to end, as in AUTOSAR SecOC, so no gateway is needed.
 
 *Diagram: Node B acts only on frames under a quantum-safe session key (SecureCAN PQ · two nodes, one bus, one dashboard)*
 
-+ Node A · sensor + attacker · Button: NORMAL → SPOOF → REPLAY → TAMPER
-  + Potentiometer → ADC every 20 ms
++ Node A · sensor + attacker · Button: brake pedal
+  + Brake pedal + speed ramp, every 20 ms
   + ML-KEM key + AES-256-CMAC sign
   + FDCAN TX + injected attacks
 + Node B · actuator + enforcement · Button: PROTECTED ↔ UNPROTECTED
   + FDCAN RX into ring buffer
   + ML-KEM key + CMAC verify (highlighted)
-  + Servo + brake LED, fail-safe
+  + Brake light (LD1), fail-safe
 + PC dashboard · green/red frame log, timing, CLI
-+ Potentiometer → ADC every 20 ms → ML-KEM key + AES-256-CMAC sign
++ Brake pedal + speed ramp, every 20 ms → ML-KEM key + AES-256-CMAC sign
 + ML-KEM key + AES-256-CMAC sign → FDCAN TX + injected attacks
 + FDCAN RX into ring buffer → ML-KEM key + CMAC verify
-+ ML-KEM key + CMAC verify → Servo + brake LED, fail-safe
++ ML-KEM key + CMAC verify → Brake light (LD1), fail-safe
 + FDCAN TX + injected attacks → FDCAN RX into ring buffer: CAN FD + ISO-TP
 + Node A · sensor + attacker → PC dashboard: USB VCP
 + Node B · actuator + enforcement → PC dashboard: USB VCP
@@ -56,20 +56,16 @@ The only new purchase is two NUCLEO-C562RE boards; everything else is a parts-bi
 | Qty | Part | Role | Status |
 | --- | --- | --- | --- |
 | 2 | NUCLEO-C562RE | Node A (sensor + attacker), Node B (actuator) | To buy — check ST eStore / RS stock |
-| 1 | SG90 micro servo | Actuator output on Node B | Parts bin or buy |
-| 1 | 10 kΩ potentiometer | Speed input on Node A | Parts bin |
 | 1 | Twisted-pair cable, \~30 cm | CAN FD bus between the two connectors | Parts bin |
 | 0 | 120 Ω resistor | Not needed: each board has a 120 Ω resistor (R29), enabled by jumper JP9, which is off by default | Fit JP9 on both boards |
-| 1 | 470 µF capacitor (optional) | Servo supply buffering | Parts bin |
 
 **Wiring**
 
 - Bus: CN18 pin 1 (CANH), pin 2 (CANL) and pin 3 (GND) wired pin-to-pin between the two boards’ push-in CAN FD connectors. FDCAN uses PB9 (TX) and PB8 (RX); drive PE2 low to put the transceiver in high-speed mode (high = standby). Exactly two 120 Ω terminations on the bus (measure \~60 Ω between H and L with power off).
-- Node A: potentiometer wiper to an ADC pin on the Arduino header, ends to 3V3 and GND.
-- Node B: servo signal to a timer PWM pin on the Arduino header (50 Hz, 1–2 ms pulse), servo power from 5V and GND.
+- Node A: the user button on the board is the brake pedal. Node B: LD1 on the board is the brake light. Nothing to wire.
 - Both boards: USB to the PC (ST-LINK virtual COM carries telemetry and commands).
 
-An SG90 can pull several hundred mA on movement; if Node B resets when the servo moves, add the capacitor or power the servo from a separate 5 V supply with common ground. Pin choices are made in STM32CubeMX2 and recorded in `docs/pinout.md`.
+Pin choices are made in STM32CubeMX2 and recorded in `docs/pinout.md`.
 
 ## Security design
 
@@ -185,9 +181,10 @@ Both nodes run one bare-metal code base (no RTOS) built with STM32CubeMX2, HAL2 
 **Node A – initiator, sensor and attacker**
 
 - At boot (and on `REKEY`) runs the initiator side of the handshake; no application frames before both confirmations pass.
-- Then reads the potentiometer every 20 ms and sends a signed SPEED\_CMD.
-- Until the potentiometer and the servo are available, Node A sends a speed ramp (100 to 900 ‰ and back in 8 s), and on Node B LD1 shows the output: steady = brake or fail-safe, otherwise it blinks faster the higher the speed.
-- The user button cycles five modes: NORMAL → SPOOF → REPLAY → TAMPER → HS\_REPLAY → NORMAL. In every attack mode, legitimate frames keep flowing and attack traffic is injected on the same IDs.
+- Then sends a signed SPEED\_CMD every 20 ms with the brake bit and the speed.
+- The user button is the brake pedal: held = brake bit set, released = cleared.
+- The speed is a synthetic ramp (100 to 900 ‰ and back in 8 s) for the dashboard’s speed panel. It never reaches 1000, so a speed of 1000 always comes from an attack.
+- The dashboard selects one of five modes with the `MODE` command: NORMAL, SPOOF, REPLAY, TAMPER, HS\_REPLAY. The button does not change the mode. In every attack mode, legitimate frames keep flowing and attack traffic is injected on the same IDs, each attack frame directly after a legitimate one so that its effect lasts until the next (20 ms).
 - SPOOF: speed 1000, brake set, tag made with a random attacker key, injected at 10 Hz.
 - REPLAY: resends the valid frame captured when the mode was entered, unchanged, at 10 Hz.
 - TAMPER: takes the latest valid frame, sets speed 1000 and the brake bit, keeps the original tag and counter, at 10 Hz.
@@ -195,10 +192,11 @@ Both nodes run one bare-metal code base (no RTOS) built with STM32CubeMX2, HAL2 
 
 **Node B – responder, actuator and enforcement point**
 
-- Answers handshakes as responder; stays in fail-safe (servo neutral, brake LED on) until a session is confirmed.
-- RX ISR queues frames; the main loop verifies each one and only then updates the servo setpoint and brake LED.
+- Answers handshakes as responder; stays in fail-safe until a session is confirmed.
+- RX ISR queues frames; the main loop verifies each one and only then updates the applied speed and the brake light.
+- LD1 is the brake light: solid on for a valid brake command, off otherwise, fast blinking (5 Hz) in fail-safe.
 - The user button toggles PROTECTED / UNPROTECTED. UNPROTECTED acts on any frame on 0x100 (still verifies and logs, so the dashboard shows what would have been rejected). The handshake is always enforced.
-- Fail-safe: no valid SPEED\_CMD for 200 ms → servo to neutral and brake LED on.
+- Fail-safe: no valid SPEED\_CMD for 200 ms → speed 0 and brake applied, LD1 blinks fast. Only a valid frame ends it.
 - Each frame produces a telemetry event: accepted, or rejected with a reason (`BAD_TAG`, `STALE`, `TOO_FAR`, `NO_SESSION`), plus verify time in cycles. Each handshake reports its steps and timings.
 
 ## PC dashboard and telemetry
@@ -209,11 +207,12 @@ A Python tool reads both boards' virtual COM ports and serves one local browser 
 
 **Page layout**
 
-- Header badges: Node A mode (NORMAL / SPOOF / REPLAY / TAMPER), Node B mode (PROTECTED / UNPROTECTED), crypto engine (HW / SW).
+- Attack selector for Node A: NORMAL, SPOOF, REPLAY, TAMPER, HS\_REPLAY (sends `MODE`). This is the only way to start an attack in the demo.
+- Header badges: Node A mode (NORMAL / SPOOF / REPLAY / TAMPER / HS\_REPLAY), Node B mode (PROTECTED / UNPROTECTED), crypto engine (HW / SW).
 - Live frame log: newest first, ID, counter, payload, verdict in green or red with the reject reason.
 - Counters: accepted, rejected by reason, frames per second.
 - Timing: verify time in µs (last, mean, max) and a rolling histogram.
-- Servo: commanded speed vs applied setpoint, so an attack that gets through in UNPROTECTED mode is visible as a spike.
+- Speed: commanded vs applied speed, and the brake light, so an attack that gets through in UNPROTECTED mode is visible as a spike.
 
 **Handshake panel:** session state (NO\_SESSION / HANDSHAKE / CONFIRMED), time per step (encapsulate, decapsulate, HKDF, bus transfer), CAN FD frames used, session number and time since the last rekey, plus a REKEY button.
 
@@ -227,17 +226,17 @@ A Python tool reads both boards' virtual COM ports and serves one local browser 
 {"n":"B","t":"hs","sess":7,"state":"CONFIRMED","encaps_cyc":0,"decaps_cyc":0,"hkdf_cyc":0,"bus_us":0,"frames":40}
 ```
 
-The dashboard can also send CLI commands (`MODE`, `CRYPTO`, `RESET_STATS`, REKEY), so the demo can be driven from the PC as well as the buttons.
+The dashboard sends CLI commands (`MODE`, `CRYPTO`, `RESET_STATS`, REKEY). Attacks are started only from there; the buttons are the brake pedal on Node A and the protection toggle on Node B.
 
 ## Demo script
 
 The video runs about three and a half minutes: a quantum-safe handshake at power-up, the four attacks against an unprotected and then a protected receiver, and the measured cost.
 
-1. **Power-up and handshake (0:00–0:30).** Power both boards. The dashboard shows the ML-KEM-768 handshake step by step, the CAN FD frames it used and its total time, then CONFIRMED. Turn the potentiometer: the servo follows, every frame is green.
-2. **Unprotected (0:30–1:10).** Press Node B’s button → UNPROTECTED. Cycle Node A through SPOOF, REPLAY and TAMPER: the servo jerks and the brake LED flickers. The dashboard shows red frames that were acted on anyway.
-3. **Protected (1:10–1:50).** Press Node B’s button → PROTECTED. Repeat the attacks: the servo stays smooth, the log fills with `BAD_TAG` and `STALE` in red.
-4. **Handshake replay (1:50–2:15).** Node A replays a handshake and frames recorded in the previous session: key confirmation fails and every old frame is rejected, because the new session key is different.
-5. **Fail-safe and rekey (2:15–2:40).** Unplug the CAN cable: within 200 ms the servo goes to neutral and the brake LED comes on. Plug back in and press REKEY: a fresh handshake, a new session number, normal operation.
+1. **Power-up and handshake (0:00–0:30).** Power both boards. The dashboard shows the ML-KEM-768 handshake step by step, the CAN FD frames it used and its total time, then CONFIRMED. Press Node A’s button, the brake pedal: the brake light on Node B follows. The speed panel shows the ramp, every frame is green.
+2. **Unprotected (0:30–1:10).** Press Node B’s button → UNPROTECTED. On the dashboard, select SPOOF, then TAMPER: the brake light flickers although nobody touches the pedal, and the applied speed jumps to 1000. Then hold the pedal, select REPLAY and release: the old brake command keeps flashing the light. The dashboard shows red frames that were acted on anyway.
+3. **Protected (1:10–1:50).** Press Node B’s button → PROTECTED. Repeat the attacks: the brake light follows only the pedal, the speed panel stays smooth, the log fills with `BAD_TAG` and `STALE` in red.
+4. **Handshake replay (1:50–2:15).** Select HS\_REPLAY on the dashboard. Node A replays a handshake and frames recorded in the previous session: key confirmation fails and every old frame is rejected, because the new session key is different.
+5. **Fail-safe and rekey (2:15–2:40).** Unplug the CAN cable: after 200 ms the brake light starts to blink fast: fail-safe. Plug back in and press REKEY: a fresh handshake, a new session number, normal operation.
 6. **Cost (2:40–3:30).** The handshake breakdown (encapsulate, decapsulate, HKDF, bus transfer) and per-frame AES-256-CMAC in hardware vs software, closing on the measured table from the test plan.
 
 ## Test plan and measurements
@@ -274,7 +273,7 @@ Correctness is proven on the PC first with published test vectors, then on the b
 | Flash used by PQC code (KB) | Linker map |  |  |
 | AES-256-CMAC sign per frame (µs) | DWT cycles / core clock |  |  |
 | AES-256-CMAC verify per frame (µs) | DWT cycles / core clock |  |  |
-| End-to-end latency, ADC read to servo update (µs) | GPIO toggles, logic analyser |  |  |
+| End-to-end latency, pedal read to brake light update (µs) | GPIO toggles, logic analyser |  |  |
 | CPU load at 50 frames/s (%) | Idle-loop counter |  |  |
 | Bus load at 50 frames/s (%) | Bit-time calculation, checked on analyser |  |  |
 | Attack frames rejected (%) | Telemetry counters |  |  |
@@ -395,7 +394,10 @@ docs/                  spec.md, pinout.md, measurements.md, threat-model.md, pha
   0x700 = everything A sends, 0x701 = everything B sends (ISO-TP, ISO 15765-2 normal addressing,
   64-byte CAN FD frames; each node's flow control goes on its own ID). One sender per ID.
   Byte order little-endian.
-- Node B fail-safe: no valid SPEED_CMD for 200 ms, or no confirmed session -> servo neutral, brake LED on.
+- Node B fail-safe: no valid SPEED_CMD for 200 ms, or no confirmed session -> speed 0,
+  brake applied, LD1 blinks fast. LD1 is the brake light: solid on = valid brake command, else off.
+- Node A's user button is the brake pedal (held = brake bit set). Attack modes only by `MODE`, from the
+  dashboard. Node B's button toggles PROTECTED / UNPROTECTED. No servo and no potentiometer.
 - Keys: each node stores its own ML-KEM decapsulation key and its peer's encapsulation key in a
   dedicated flash page, written once by `tools/provision.py` over the CLI `PROV` command.
 
@@ -441,6 +443,5 @@ docs/                  spec.md, pinout.md, measurements.md, threat-model.md, pha
 | No native CMAC mode in the AES block | Extra work | Build CMAC on hardware ECB/CBC; the software version is needed anyway |
 | ISO-TP edge cases | Flaky handshakes | Host-side tests with a simulated bus before touching hardware |
 | Implementation not side-channel hardened or certified | Over-claiming | State it plainly in the write-up’s limitations |
-| Servo current resets Node B | Unstable demo | Capacitor or separate 5 V supply |
 | Attacker on the same board as the sender looks weak to judges | Lower innovation score | Frame it as a rogue device; optional third C562RE as a dedicated attacker |
 | Close to day-job domain (automotive security) | Employer policy question | Generic, public standards (FIPS 203, SecOC concepts), own hardware and time; check Valeo’s side-project rules before publishing |

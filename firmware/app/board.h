@@ -13,8 +13,9 @@ void board_blink(uint32_t half_period_ms);
 
 void board_led(bool on); /* LD1, directly */
 
-/* User button B1: true once per press, debounced. Call from the main loop. */
-bool board_button_pressed(void);
+/* User button B1, debounced. Call one of the two from the main loop, not both. */
+bool board_button_held(void);    /* As long as it is down */
+bool board_button_pressed(void); /* True once per press */
 
 /* Standby cuts this node off the CAN bus, as if the cable were pulled. */
 void board_can_standby(bool standby);

@@ -9,7 +9,7 @@
 #include "handshake.h"
 #include "isotp.h"
 
-#define ATTACK_PERIOD_MS 100U
+#define ATTACK_PERIOD_FRAMES 5U /* One attack frame per 5 normal ones: 10 Hz */
 
 typedef enum {
     ATTACK_NONE,
@@ -31,8 +31,9 @@ const char *attack_name(attack_mode_t mode);
 void attack_new_session(const hs_t *hs);
 void attack_record_frame(const uint8_t *frame);
 
-/* Sends what is due. next_counter is the freshness counter to forge. Returns true if a previous
- * session is needed first: the caller rekeys. */
+/* Call right after every normal frame; sends what is due. Directly behind a normal frame the attack
+ * works longest: until the next one, 20 ms later. next_counter is the freshness counter to forge.
+ * Returns true if a previous session is needed first: the caller rekeys. */
 bool attack_poll(const hs_t *hs, isotp_t *tp, uint32_t next_counter);
 
 uint32_t attack_frames_sent(void);     /* On 0x100 */

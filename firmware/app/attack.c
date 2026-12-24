@@ -26,7 +26,7 @@ static cmac_hw_t attacker_key; /* Random; no relation to any session */
 static uint8_t latest[SECOC_FRAME_BYTES];
 static uint8_t captured[SECOC_FRAME_BYTES];
 static bool have_latest;
-static uint32_t last_ms;
+static uint32_t frames_waited;
 static uint32_t step;
 static uint32_t frames_sent;
 static uint32_t handshakes_sent;
@@ -40,7 +40,7 @@ bool attack_set_mode(attack_mode_t new_mode)
 
     mode = ATTACK_NONE;
     step = 0;
-    last_ms = board_millis();
+    frames_waited = 0;
     if (new_mode == ATTACK_SPOOF &&
         (randombytes(key, sizeof key) != 0 || !cmac_hw_init(&attacker_key, key))) {
         return false;
@@ -158,7 +158,8 @@ bool attack_poll(const hs_t *hs, isotp_t *tp, uint32_t next_counter)
             return true;
         }
     }
-    if (board_millis() - last_ms < ATTACK_PERIOD_MS) {
+    frames_waited++;
+    if (frames_waited < ATTACK_PERIOD_FRAMES) {
         return false;
     }
     switch (mode) {
@@ -176,7 +177,7 @@ bool attack_poll(const hs_t *hs, isotp_t *tp, uint32_t next_counter)
             break;
     }
     if (sent) {
-        last_ms = board_millis();
+        frames_waited = 0;
     }
     return false;
 }

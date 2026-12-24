@@ -25,12 +25,12 @@ Conditions: NUCLEO-C562RE, STM32C562RE at 144 MHz, instruction cache on, GCC 14.
 | Full handshake, power-up to CONFIRMED (ms) | GPIO toggles, logic analyser | | | 7 |
 | Peak stack during handshake (KB) | Stack watermark, both nodes | | 21.6 | 5 |
 | Flash used by PQC code (KB) | Linker map | | | 7 |
-| End-to-end latency, ADC read to servo update (µs) | GPIO toggles, logic analyser | | | 7 |
+| End-to-end latency, pedal read to brake light update (µs) | GPIO toggles, logic analyser | | | 7 |
 | CPU load at 50 frames/s (%) | Idle-loop counter | | | 7 |
 | Bus load at 50 frames/s (%) | Bit-time calculation, checked on analyser | | | 7 |
-| Attack frames rejected, four attacks of 60 s, PROTECTED (%) | Telemetry counters, 2258 of 2258 | 100 | | 6 |
-| Normal frames rejected during the attacks (%) | Freshness counters, 0 of 12101 | 0 | | 6 |
-| Verify a received SPEED_CMD, median / max (µs) | DWT cycles / core clock | 6.57 / 15.17 | | 6 |
+| Attack frames rejected, four attacks of 60 s, PROTECTED (%) | Telemetry counters, 2260 of 2260 | 100 | | 6 |
+| Normal frames rejected during the attacks (%) | Freshness counters, 0 of 12100 | 0 | | 6 |
+| Verify a received SPEED_CMD, median / max (µs) | DWT cycles / core clock | 6.63 / 16.75 | | 6 |
 | Fail-safe after the last valid frame, max of 10 interruptions (ms) | DWT microseconds, node cut off by `CUT` | | 200.0 | 6 |
 
 ## Phase 3 cycle counts
@@ -108,14 +108,14 @@ Both boards, 2026-12-24, `tools/handshake_test.py`, 100 handshakes started with 
 
 ## Phase 6 secured link
 
-Both boards, 2026-12-24, `tools/attack_test.py`, logs `captures/attack_20261224_210840.txt` (attacks),
-`attack_20261224_211924.txt` (restarts) and `attack_20261224_205547.txt` (interruptions), not in git.
+Both boards, 2026-12-24, `tools/attack_test.py`, log `captures/attack_20261224_222138.txt`
+(not in git).
 
 | Node B, verify one frame | Frames | Median (cycles) | Min | Max |
 | --- | ---: | ---: | ---: | ---: |
-| Accepted | 24879 | 946 | 946 | 2184 |
-| `BAD_TAG` | 3316 | 909 | 909 | 959 |
-| `STALE` | 1200 | 938 | 938 | 951 |
+| Accepted | 25436 | 955 | 951 | 2412 |
+| `BAD_TAG` | 3320 | 1011 | 895 | 1071 |
+| `STALE` | 1200 | 1032 | 917 | 1046 |
 
 - The time covers building the MAC input, the CMAC and the counter check. The maximum includes any
   interrupt that arrived, and a second CMAC or clearing the old session during a rekey.

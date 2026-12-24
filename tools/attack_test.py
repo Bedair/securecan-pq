@@ -6,7 +6,8 @@
   2. Node B restarts alone, node A restarts alone.
   3. Each node is cut off the bus (its CAN transceiver goes to standby) and comes back.
 
-With --cable it only waits for you to pull and replug the CAN cable, and judges that.
+By hand: --cable waits for you to pull and replug the CAN cable; --pedal waits for you to press and
+release node A's button, the brake pedal. Leave the pedal alone during the other tests.
 Provision the boards first. Flashes both boards. Exit code 0 = passed.
 """
 import argparse
@@ -78,12 +79,15 @@ def run_attack(a, b, attack, protection, seconds, problems):
     accepted = [m for m in rx if m["ok"] == 1]
     restarts, gaps = restarts_and_gaps(accepted)
     hs = [m["state"] for m in seen["B"] + tail["B"] if m["t"] == "hs"]
-    accepted_attacks = sum(1 for m in accepted if (m["spd"] >= 1000 or m["brk"] == 1))
+    accepted_attacks = sum(1 for m in accepted if m["spd"] >= 1000)
     acted = delta_b["acted_bad"]
+    # Brake light: what the attack should show, and what it did show.
+    phantom = sum(1 for m in rx if m["ok"] == 0 and m["act"] == 1 and m["brk"] == 1)
+    braking = delta_a["atk"] if protection == "UNPROTECTED" and attack in ("SPOOF", "TAMPER") else 0
 
     where = f"{attack}, {protection}"
     print(f"  {where:<24} attack frames {delta_a['atk']:4d}, rejected {rejected:4d}, "
-          f"acted on {acted:4d} | legitimate accepted {len(accepted):5d}, "
+          f"acted on {acted:4d}, false braking {phantom:4d} | legitimate accepted {len(accepted):5d}, "
           f"missing or repeated {gaps}"
           + (f" | handshake replays {delta_a['atk_hs']}, refused {hs.count('BAD_CONFIRM')}"
              if attack == "HS_REPLAY" else ""), flush=True)
@@ -102,6 +106,8 @@ def run_attack(a, b, attack, protection, seconds, problems):
     check(gaps == 0, f"{gaps} gaps in the accepted counters")
     check(delta_b["fs_count"] == 0, "fail-safe triggered")
     check(acted == (0 if protection == "PROTECTED" else delta_a["atk"]), f"{acted} attack frames acted on")
+    check(phantom == braking, f"{phantom} times false braking instead of {braking}")
+    check(not any(m["brk"] for m in accepted), "the brake pedal was pressed during the test")
     if attack == "HS_REPLAY":
         check(delta_a["atk_hs"] > 0 and hs.count("BAD_CONFIRM") == delta_a["atk_hs"], f"handshakes {hs}")
         check(hs.count("CONFIRMED") == restarts, "a replayed handshake was confirmed")
@@ -179,6 +185,21 @@ def test_cable(a, b, problems):
               f"error counters now {after['tec']}/{after['rec']}")
 
 
+def test_pedal(a, b, problems):
+    """The pedal must reach node B in signed frames, and must no longer change node A's mode."""
+    for down, text in ((1, "Press and hold node A's button now (30 s). LD1 on node B must go on."),
+                       (0, "Release it now (30 s). LD1 on node B must go off.")):
+        print(text, flush=True)
+        frame = b.wait("rx", 30, lambda m: m["ok"] == 1 and m["brk"] == down)
+        light = b.wait("stat", 2, lambda m: m["brk"] == down and m["fs"] == 0)
+        if frame is None or light is None:
+            problems.append(f"pedal {'pressed' if down else 'released'}: not seen by node B")
+            return
+    stat = a.wait("stat", 2, lambda m: m["brk"] == 0)
+    if stat is None or stat["mode"] != "NORMAL":
+        problems.append("the pedal changed node A's mode")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     for name in ("a", "b"):
@@ -186,6 +207,7 @@ def main():
         parser.add_argument(f"--port-{name}", required=True)
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--cable", action="store_true")
+    parser.add_argument("--pedal", action="store_true")
     parser.add_argument("--only", choices=("attacks", "restart", "cut"))
     args = parser.parse_args()
 
@@ -201,9 +223,12 @@ def main():
         flash(args.sn_a, "securecan_a.elf")
         if a.wait("hs", 5, confirmed) is None:
             problems.append("no handshake after start-up; are both boards provisioned?")
-        elif args.cable:
+        elif args.cable or args.pedal:
             collect((a, b), 0.5)
-            test_cable(a, b, problems)
+            if args.pedal:
+                test_pedal(a, b, problems)
+            if args.cable:
+                test_cable(a, b, problems)
         else:
             collect((a, b), 0.5)
             if args.only in (None, "attacks"):

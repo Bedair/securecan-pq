@@ -31,18 +31,27 @@ void board_led(bool on)
     HAL_GPIO_WritePin(PA5_PORT, PA5_PIN, on ? PA5_ACTIVE_STATE : PA5_INACTIVE_STATE);
 }
 
-bool board_button_pressed(void)
+bool board_button_held(void)
 {
-    static bool pressed;
+    static bool held;
     static uint32_t changed_ms;
     bool now = HAL_GPIO_ReadPin(PC13_PORT, PC13_PIN) == HAL_GPIO_PIN_SET;
 
     /* The first edge counts at once; then the contacts get 30 ms to settle. */
-    if (now == pressed || board_millis() - changed_ms < 30U) {
-        return false;
+    if (now != held && board_millis() - changed_ms >= 30U) {
+        held = now;
+        changed_ms = board_millis();
     }
-    pressed = now;
-    changed_ms = board_millis();
+    return held;
+}
+
+bool board_button_pressed(void)
+{
+    static bool was_held;
+    bool held = board_button_held();
+    bool pressed = held && !was_held;
+
+    was_held = held;
     return pressed;
 }
 

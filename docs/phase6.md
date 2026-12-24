@@ -1,11 +1,18 @@
 # Phase 6: secured link and attacks
 
 Date: 2026-12-24. Two boards. Exit check (on-target attack tests): **passed**. Pulling the real CAN
-cable and pressing the two buttons are **still to be done by hand**.
+cable and pressing the two buttons are **still to be done by hand**
+(see the end).
 
-There is no potentiometer and no servo yet. Node A sends a speed ramp instead (100 to 900 ‰ and back in
-8 s, never 1000 and never with the brake, so only an attack looks like one). On node B, LD1 stands in for
-servo and brake LED. The real parts go behind `read_speed()` in `node_a.c` and `actuate()` in `node_b.c`.
+**Demo without servo and potentiometer** (changed after the first version of this phase):
+
+- **Node A's button is the brake pedal.** Held = brake bit set in the signed SPEED_CMD, released = cleared.
+- **Node B's LD1 is the brake light.** Solid on = brake command, off = none, fast blinking (5 Hz) =
+  fail-safe.
+- **Attacks are selected only with `MODE`,** later from the dashboard. Until then, any serial terminal on
+  node A's port does.
+- The speed is a ramp for the dashboard (100 to 900 ‰ and back in 8 s). It never reaches 1000, so 1000
+  always comes from an attack.
 
 ## The secured link
 
@@ -31,8 +38,12 @@ servo and brake LED. The real parts go behind `read_speed()` in `node_a.c` and `
 
 ## Node A: attacks
 
-The user button goes through the modes; `MODE <name>` does the same. One attack frame every 100 ms, while
-the normal frames go on every 20 ms. LD1 blinks faster during an attack.
+`MODE <name>` selects the attack, `MODE NORMAL` ends it. One attack frame every 100 ms, while the normal
+frames go on every 20 ms. Node A's LD1 blinks faster during an attack.
+
+Each attack frame goes directly behind a normal one. Its effect lasts until the next normal frame, so in
+UNPROTECTED a false brake command lights the brake light for about 20 ms, ten times per second. At a
+random moment the flash could be too short to see.
 
 | Mode | What is sent |
 | --- | --- |
@@ -47,7 +58,7 @@ the normal frames go on every 20 ms. LD1 blinks faster during an attack.
 - **UNPROTECTED** acts on every 16-byte frame on 0x100, but still checks and reports it. The handshake and
   the fail-safe stay: only a valid frame ends the fail-safe, so an attacker cannot.
 - **Fail-safe** (speed 0, brake on): no valid frame for 200 ms, or no session. Rejected frames do not count.
-- LD1: steady = brake or fail-safe, otherwise it blinks, faster with higher speed.
+- LD1 is the brake light, see above. In fail-safe the brake counts as applied, and LD1 blinks.
 - Every frame is reported with its verdict, whether it was acted on, and the time to verify it. Counters
   follow every 250 ms. The bus load field of the spec is left for Phase 7.
 
@@ -77,17 +88,19 @@ variable, which was removed together with its faults.
 `tools/attack_test.py`, 60 s per line. Rejected means refused by the check; acted on means it reached the
 output.
 
-| Attack | Node B | Attack frames | Rejected | Acted on | Normal frames accepted | Missing or repeated |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| SPOOF | PROTECTED | 599 | 599 | 0 | 3025 | 0 |
-| REPLAY | PROTECTED | 600 | 600 | 0 | 3025 | 0 |
-| TAMPER | PROTECTED | 599 | 599 | 0 | 3025 | 0 |
-| HS_REPLAY | PROTECTED | 460 | 460 | 0 | 3026 | 0 |
-| SPOOF | UNPROTECTED | 599 | 599 | 599 | 3025 | 0 |
-| REPLAY | UNPROTECTED | 600 | 600 | 600 | 3026 | 0 |
-| TAMPER | UNPROTECTED | 599 | 599 | 599 | 3025 | 0 |
-| HS_REPLAY | UNPROTECTED | 460 | 460 | 460 | 3026 | 0 |
+| Attack | Node B | Attack frames | Rejected | Acted on | False braking | Normal frames accepted | Missing or repeated |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SPOOF | PROTECTED | 600 | 600 | 0 | 0 | 3025 | 0 |
+| REPLAY | PROTECTED | 600 | 600 | 0 | 0 | 3025 | 0 |
+| TAMPER | PROTECTED | 600 | 600 | 0 | 0 | 3026 | 0 |
+| HS_REPLAY | PROTECTED | 460 | 460 | 0 | 0 | 3024 | 0 |
+| SPOOF | UNPROTECTED | 600 | 600 | 600 | 600 | 3025 | 0 |
+| REPLAY | UNPROTECTED | 600 | 600 | 600 | 0 | 3025 | 0 |
+| TAMPER | UNPROTECTED | 600 | 600 | 600 | 600 | 3025 | 0 |
+| HS_REPLAY | UNPROTECTED | 460 | 460 | 460 | 0 | 3025 | 0 |
 
+- False braking: attack frames that switched the brake light on. REPLAY and HS_REPLAY repeat old frames, and
+  nobody had pressed the pedal in those.
 - REPLAY is refused as `STALE`, the others as `BAD_TAG`.
 - HS_REPLAY also replayed 46 handshakes in each run. All 92 were refused, and the session went on.
 - No bus errors, no fail-safe during the attacks.
@@ -95,13 +108,16 @@ output.
 
 | Interruption | Result |
 | --- | --- |
-| Node B restarted alone, 3 times | Secured again after 68 to 75 ms, through REQUEST |
+| Node B restarted alone, 3 times | Secured again after 69 to 83 ms, through REQUEST |
 | Node A restarted alone, 3 times | Secured again after 62 ms |
-| Node A cut off the bus: 1 s, 3 times 3 s, 90 s | Fail-safe after 200.0 ms; valid frames again at most 20 ms after the end. Node A went bus-off 24985 times and recovered each time |
-| Node B cut off the bus, same times | Fail-safe after 200.0 ms; valid frames again at most 7 ms after the end. No bus-off |
+| Node A cut off the bus: 1 s, 3 times 3 s, 90 s | Fail-safe after 200.0 ms; valid frames again at most 12 ms after the end. Node A went bus-off 24986 times and recovered each time |
+| Node B cut off the bus, same times | Fail-safe after 200.0 ms; valid frames again at most 9 ms after the end. No bus-off |
 
 - "Cut off" is the `CUT` command, not a pulled cable. 90 s is longer than 4096 frame periods.
-- The handshake test of Phase 5, the link test (45 s) and the ISO-TP test were repeated: all passed.
+- LD1 on node B was read through the debug probe: off in normal operation, blinking in fail-safe, off again
+  afterwards.
+- The handshake test of Phase 5 was repeated with this build, the link test (45 s) and the ISO-TP test with
+  the first version of this phase: all passed.
 
 To repeat it (about 13 minutes):
 
@@ -113,8 +129,9 @@ python tools/attack_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b COM1
 
 1. Run the command above with `--cable` added. When it asks, pull the CAN cable, wait a few seconds and
    plug it in again. It prints the fail-safe time and the recovery.
-2. Press the button on node A five times (LD1 blinks faster in the four attack modes) and the button on
-   node B twice (in UNPROTECTED, LD1 flickers during an attack).
+2. The same with `--pedal`: hold and release node A's button when it asks. It checks that node B receives
+   the brake bit in valid frames and that node A stays in NORMAL.
+3. Press node B's button: the protection toggles.
 
 ## Known limits
 
