@@ -15,4 +15,11 @@ uint32_t board_millis(void);
 /* DWT cycle counter: one count per core clock (144 MHz), wraps after 29.8 s. */
 uint32_t board_cycles(void);
 
+/* Core clock in Hz, as the clock set-up computed it. */
+uint32_t board_core_hz(void);
+
+/* Runs fn and returns the most stack it used, in bytes: everything below the caller's stack
+ * pointer, including interrupts that arrived meanwhile. Accurate to about 64 bytes. */
+uint32_t board_stack_peak(void (*fn)(void));
+
 #endif

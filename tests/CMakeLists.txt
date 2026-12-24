@@ -34,8 +34,17 @@ function(add_unit_test name)
   target_include_directories(${name} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${FIRMWARE_DIR}/app
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/vectors
     ${FIRMWARE_DIR}/lib/can_link
-    ${FIRMWARE_DIR}/lib/telemetry)
+    ${FIRMWARE_DIR}/lib/cmac
+    ${FIRMWARE_DIR}/lib/cmac_hw
+    ${FIRMWARE_DIR}/lib/cmac_sw
+    ${FIRMWARE_DIR}/lib/kdf
+    ${FIRMWARE_DIR}/lib/metrics
+    ${FIRMWARE_DIR}/lib/secmem
+    ${FIRMWARE_DIR}/lib/telemetry
+    ${FIRMWARE_DIR}/lib/trng)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
@@ -43,3 +52,14 @@ endfunction()
 add_unit_test(test_can_link can_link/test_can_link.c ${FIRMWARE_DIR}/lib/can_link/can_link.c)
 add_unit_test(test_telemetry telemetry/test_telemetry.c ${FIRMWARE_DIR}/lib/telemetry/telemetry.c)
 add_unit_test(test_link_test link_test/test_link_test.c ${FIRMWARE_DIR}/app/link_test.c)
+add_unit_test(test_metrics metrics/test_metrics.c ${FIRMWARE_DIR}/lib/metrics/metrics.c)
+add_unit_test(test_trng trng/test_trng.c ${FIRMWARE_DIR}/lib/trng/trng.c)
+
+# The vector checks in common/ also run on the board (firmware/app/crypto_main.c).
+set(CMAC_SOURCES
+  ${FIRMWARE_DIR}/lib/cmac_hw/cmac_hw.c
+  ${FIRMWARE_DIR}/lib/cmac_sw/aes256_sw.c
+  ${FIRMWARE_DIR}/lib/cmac_sw/cmac_sw.c)
+set(KDF_SOURCES ${FIRMWARE_DIR}/lib/kdf/kdf.c kdf/test_only_sha256.c)
+add_unit_test(test_cmac cmac/test_cmac.c common/check_cmac.c ${CMAC_SOURCES})
+add_unit_test(test_kdf kdf/test_kdf.c common/check_hash.c ${KDF_SOURCES})

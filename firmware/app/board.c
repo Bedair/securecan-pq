@@ -1,5 +1,6 @@
 #include "board.h"
 
+#include "metrics.h"
 #include "mx_gpio_default.h"
 #include "mx_system.h"
 
@@ -33,4 +34,22 @@ uint32_t board_millis(void)
 uint32_t board_cycles(void)
 {
     return DWT->CYCCNT;
+}
+
+uint32_t board_core_hz(void)
+{
+    return SystemCoreClock;
+}
+
+__attribute__((noinline)) uint32_t board_stack_peak(void (*fn)(void))
+{
+    extern uint32_t __StackLimit[]; /* Lowest stack address, from the linker script */
+    uint32_t sp = __get_MSP();
+    uint32_t *high = (uint32_t *)(sp - 64U); /* Leaves room for the call that paints */
+
+    __disable_irq(); /* An interrupt would use the stack that is being painted */
+    metrics_stack_paint(__StackLimit, high);
+    __enable_irq();
+    fn();
+    return sp - (uint32_t)metrics_stack_lowest(__StackLimit, high);
 }

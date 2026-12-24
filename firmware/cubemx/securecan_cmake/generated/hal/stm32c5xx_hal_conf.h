@@ -118,7 +118,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_AES Config #################################### */
-#define USE_HAL_AES_MODULE                      0U
+#define USE_HAL_AES_MODULE                      1U
 /* Enable the gating of the peripheral clock in the HAL_AES_Init. */
 #define USE_HAL_AES_CLK_ENABLE_MODEL            HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL AES. */
@@ -130,7 +130,7 @@ extern "C" {
 /* Enable/Disable DMA code in HAL AES (USE_HAL_AES_DMA). */
 #define USE_HAL_AES_DMA                         0U
 /* Electronic Code Book and/or Cipher Block Chaining algorithms (USE_HAL_AES_ECB_CBC_ALGO). */
-#define USE_HAL_AES_ECB_CBC_ALGO                0U
+#define USE_HAL_AES_ECB_CBC_ALGO                1U
 /* Counter chaining mode algorithm (USE_HAL_AES_CTR_ALGO). */
 #define USE_HAL_AES_CTR_ALGO                    0U
 /* Galois/counter chaining mode algorithm (USE_HAL_AES_GCM_GMAC_ALGO). */
@@ -383,7 +383,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_HASH Config ################################### */
-#define USE_HAL_HASH_MODULE                     0U
+#define USE_HAL_HASH_MODULE                     1U
 /* Enable the gating of the peripheral clock in the HAL_HASH_Init. */
 #define USE_HAL_HASH_CLK_ENABLE_MODEL           HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL HASH. */
@@ -642,7 +642,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_RNG Config #################################### */
-#define USE_HAL_RNG_MODULE                      0U
+#define USE_HAL_RNG_MODULE                      1U
 /* Enable the gating of the peripheral clock in the HAL_RNG_Init. */
 #define USE_HAL_RNG_CLK_ENABLE_MODEL            HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL RNG. */
@@ -650,7 +650,7 @@ extern "C" {
 /* Enable the user data function in the HAL RNG. */
 #define USE_HAL_RNG_USER_DATA                   0U
 /* Enable the get last errors in the HAL RNG. */
-#define USE_HAL_RNG_GET_LAST_ERRORS             0U
+#define USE_HAL_RNG_GET_LAST_ERRORS             1U
 /**
   * @}
   */

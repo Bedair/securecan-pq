@@ -27,9 +27,11 @@ Only the identifiers a node asks for are received; everything else is rejected i
 ## Building and flashing
 
 The settings live in `firmware/cubemx/securecan.ioc2`, a text file. After changing them, regenerate
-(CubeMX2 must not have the project open):
+(CubeMX2 must not have the project open). Commit first, then delete the old output: CubeMX2 does not
+update files that already exist, yet reports success. `git diff` then shows what changed.
 
 ```powershell
+Remove-Item -Recurse firmware/cubemx/securecan_cmake
 cube mx ide-project generate -p D:/workspace/securecan-pq/firmware/cubemx/securecan.ioc2 --format CMake --source include-packs-from-local --remove-board
 ```
 

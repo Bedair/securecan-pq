@@ -112,6 +112,14 @@ system_status_t mx_rcc_peripherals_clock_config(void)
     USART2
   */
 
+  /* Peripherals using HSIDIV3 (48 MHz):
+    RNG
+  */
+  if (HAL_RCC_HSIDIV3_Enable() != HAL_OK)
+  {
+    return SYSTEM_CLOCK_ERROR;
+  }
+
   /* Peripherals using HSE (24 MHz):
     FDCAN1
   */

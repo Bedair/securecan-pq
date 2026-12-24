@@ -1,7 +1,8 @@
 # SecureCAN PQ firmware: one code base, one program per node.
 #
 #   cmake --preset firmware            (run in this directory)
-#   cmake --build --preset firmware    -> build/securecan_a.elf, securecan_b.elf, can_loopback.elf
+#   cmake --build --preset firmware    -> build/securecan_a.elf, securecan_b.elf, can_loopback.elf,
+#                                         crypto_test.elf
 #
 # NODE_ROLE selects what to build: "A;B" (default), "A" or "B".
 #
@@ -23,7 +24,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_EXECUTABLE_SUFFIX .elf)
-add_compile_options(-Og -g3 -fstack-usage --specs=nano.specs)
+add_compile_options(-O2 -g3 -fstack-usage --specs=nano.specs)
 
 # --- CubeMX2 output: startup, HAL drivers and generated initialisation ---
 set(CUBE ${CMAKE_CURRENT_LIST_DIR}/cubemx/securecan_cmake)
@@ -37,7 +38,8 @@ endif()
 file(GLOB cube_generated CONFIGURE_DEPENDS ${CUBE}/generated/hal/mx_*.c)
 # HAL drivers in use. After enabling another peripheral in CubeMX2, add its driver here.
 set(cube_hal "")
-foreach(driver "" _cortex _dma _fdcan _flash_itf _gpio _icache _pwr _q _rcc _uart)
+foreach(driver
+    "" _aes _cortex _dma _fdcan _flash_itf _gpio _hash _icache _pwr _q _rcc _rng _uart)
   list(APPEND cube_hal ${CUBE}/stm32c5xx_drivers/hal/stm32c5xx_hal${driver}.c)
 endforeach()
 
@@ -62,6 +64,18 @@ target_compile_options(cube PUBLIC
   "SHELL:-include ${CUBE_CONFIG}/Pre_Include_Global.h"
   "SHELL:-include ${CUBE_CONFIG}/RTE_Components.h")
 
+# ST's linker script reserves 1 KB of stack, and the start-up code makes the core enforce it.
+# ML-KEM needs over 20 KB, so link with a copy that differs only in that size.
+set(LINKER_SCRIPT ${CMAKE_BINARY_DIR}/securecan.ld)
+set(ST_LINKER_SCRIPT ${CUBE_DEVICE}/stm32c562xe_flash.ld)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_LINKER_SCRIPT})
+file(READ ${ST_LINKER_SCRIPT} script)
+string(REGEX REPLACE "STACK_SIZE = 0x[0-9A-Fa-f]+;" "STACK_SIZE = 0xA000;" script "${script}")
+if(NOT script MATCHES "STACK_SIZE = 0xA000;")
+  message(FATAL_ERROR "No STACK_SIZE line in ${ST_LINKER_SCRIPT}")
+endif()
+file(CONFIGURE OUTPUT ${LINKER_SCRIPT} CONTENT "${script}" @ONLY)
+
 # --- Our programs ---
 # firmware_program(<name> <sources...>): links them with the board code and the shared modules.
 function(firmware_program name)
@@ -72,15 +86,16 @@ function(firmware_program name)
     app/port_can.c
     app/port_uart.c
     lib/can_link/can_link.c
+    lib/metrics/metrics.c
     lib/telemetry/telemetry.c)
   set_target_properties(${name} PROPERTIES
     C_EXTENSIONS OFF
-    LINK_DEPENDS ${CUBE_DEVICE}/stm32c562xe_flash.ld)
-  target_include_directories(${name} PRIVATE app lib/can_link lib/telemetry)
+    LINK_DEPENDS ${LINKER_SCRIPT})
+  target_include_directories(${name} PRIVATE app lib/can_link lib/metrics lib/telemetry)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
   target_link_libraries(${name} PRIVATE cube)
   target_link_options(${name} PRIVATE
-    -T${CUBE_DEVICE}/stm32c562xe_flash.ld
+    -T${LINKER_SCRIPT}
     -Wl,--gc-sections -Wl,-Map=${name}.map -Wl,--print-memory-usage
     -static --specs=nano.specs --specs=nosys.specs)
 endfunction()
@@ -95,3 +110,23 @@ endforeach()
 
 # Bring-up: FDCAN internal loopback on one board.
 firmware_program(can_loopback app/loopback_main.c)
+
+# Crypto: known-answer tests and benchmarks on one board. Run it with tools/crypto_test.py.
+include(lib/mlkem/mlkem.cmake)
+mlkem_add_library(mlkem)
+set(TESTS ${CMAKE_CURRENT_LIST_DIR}/../tests)
+firmware_program(crypto_test
+  app/crypto_main.c
+  app/port_crypto.c
+  lib/cmac_hw/cmac_hw.c
+  lib/cmac_sw/aes256_sw.c
+  lib/cmac_sw/cmac_sw.c
+  lib/kdf/kdf.c
+  lib/trng/trng.c
+  ${TESTS}/common/check_cmac.c
+  ${TESTS}/common/check_hash.c)
+target_include_directories(crypto_test PRIVATE
+  lib/cmac lib/cmac_hw lib/cmac_sw lib/kdf lib/secmem lib/trng ${TESTS}/common ${TESTS}/vectors
+  ${MLKEM_NATIVE_ROOT}/mlkem ${MLKEM_NATIVE_ROOT}/test/test_vectors)
+target_compile_definitions(crypto_test PRIVATE MLK_CONFIG_FILE="mlkem_config.h")
+target_link_libraries(crypto_test PRIVATE mlkem)
