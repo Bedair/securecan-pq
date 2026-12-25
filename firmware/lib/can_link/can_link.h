@@ -19,6 +19,7 @@ typedef struct {
     uint32_t id; /* 11-bit identifier */
     uint8_t len; /* 0-8, 12, 16, 20, 24, 32, 48 or 64 */
     uint8_t data[CAN_LINK_MAX_DATA];
+    uint32_t received_at; /* Received frames: the time the port took in the interrupt */
 } can_frame_t;
 
 /* Counters since can_link_init(). */
@@ -30,6 +31,7 @@ typedef struct {
     uint32_t rx_hw_lost;  /* Hardware FIFO overruns (interrupt served too late) */
     uint32_t bus_errors;  /* CAN protocol errors, ours or seen on the bus */
     uint32_t bus_off;     /* Times the controller went bus-off */
+    uint32_t bus_time;    /* On the bus, sent and received frames, in units of 0.5 us; wraps */
     uint32_t last_error;  /* Latest error code: CAN_LINK_ERR_*, 0 if none so far */
     uint8_t tec;          /* Transmit error counter, now */
     uint8_t rec;          /* Receive error counter, now */
@@ -52,6 +54,11 @@ bool can_link_init(can_link_mode_t mode, const uint32_t *rx_ids, size_t rx_id_co
 /* Queues a CAN FD frame with bit-rate switching. False if the frame is invalid or the FIFO is full. */
 bool can_link_send(const can_frame_t *frame);
 
+/* Time a frame of len data bytes takes on the bus, in units of 0.5 us, with the gap to the next frame.
+ * 500 kbit/s and 2 Mbit/s, 11-bit identifier. Without the stuff bits that depend on the content, so the
+ * real frame is a little longer. */
+uint32_t can_link_frame_time(uint8_t len);
+
 /* True once every queued frame has been sent and acknowledged. */
 bool can_link_tx_idle(void);
 
@@ -64,7 +71,7 @@ void can_link_poll(void);
 void can_link_get_stats(can_link_stats_t *stats);
 
 /* Called by the port from the receive interrupt. */
-void can_link_isr_received(uint32_t id, uint8_t dlc, const uint8_t *data);
+void can_link_isr_received(uint32_t id, uint8_t dlc, const uint8_t *data, uint32_t received_at);
 void can_link_isr_hw_lost(void);
 
 #endif

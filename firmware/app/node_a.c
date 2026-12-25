@@ -16,9 +16,14 @@ const node_t NODE = {.name = "A",
                      .rx_ids = {0x701U},
                      .rx_id_count = 1U};
 
-static const cmac_hw_t *session; /* NULL: none */
+static secoc_key_t key;
+static bool has_session;
 static freshness_tx_t counter;
-static uint32_t last_send_ms;
+static uint32_t period_us = 1000000U / SPEED_CMD_RATE;
+static uint32_t last_send_us;
+static uint32_t hold_start_ms;
+static uint32_t hold_ms; /* 0: not on hold */
+static uint32_t sign_cycles;
 static uint32_t frames_sent;
 static uint16_t speed;
 static bool brake;
@@ -37,6 +42,7 @@ static void send_speed(void)
     can_frame_t frame = {.id = SECOC_SPEED_CMD.can_id, .len = SECOC_FRAME_BYTES};
     uint8_t payload[SECOC_PAYLOAD_BYTES] = {0};
     uint32_t value;
+    uint32_t start;
 
     speed = read_speed();
     payload[0] = (uint8_t)speed;
@@ -44,12 +50,20 @@ static void send_speed(void)
     payload[2] = brake ? SPEED_FLAG_BRAKE : 0U;
     /* A counter is used up only if the controller takes the frame. So the counter stands still while
      * the bus is down, and node B's window still fits afterwards. */
-    if (freshness_tx_peek(&counter, &value) &&
-        secoc_sign(session, SECOC_SPEED_CMD, payload, value, frame.data) && can_link_send(&frame)) {
-        freshness_tx_used(&counter);
-        frames_sent++;
-        attack_record_frame(frame.data);
+    if (!freshness_tx_peek(&counter, &value)) {
+        return;
     }
+    start = board_cycles();
+    if (!secoc_sign(&key, SECOC_SPEED_CMD, payload, value, frame.data)) {
+        return;
+    }
+    sign_cycles = board_cycles() - start;
+    if (!can_link_send(&frame)) {
+        return;
+    }
+    freshness_tx_used(&counter);
+    frames_sent++;
+    attack_record_frame(frame.data);
 }
 
 static void report_mode(void)
@@ -59,10 +73,17 @@ static void report_mode(void)
     (void)telemetry_end();
 }
 
+bool node_init(void)
+{
+    return true;
+}
+
 void node_set_session(const hs_t *hs)
 {
-    session = hs != NULL ? hs_session(hs) : NULL;
-    if (session != NULL) {
+    has_session = hs != NULL && secoc_key_init(&key, hs_session(hs));
+    if (!has_session) {
+        secoc_key_clear(&key);
+    } else {
         freshness_tx_init(&counter, FRESHNESS_REKEY_AT, FRESHNESS_LIMIT);
         attack_new_session(hs);
     }
@@ -78,22 +99,23 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
     bool rekey = false;
 
     brake = board_button_held();
-    if (session != NULL) {
-        uint32_t now_ms = board_millis();
+    if (hold_ms > 0U && board_millis() - hold_start_ms >= hold_ms) {
+        hold_ms = 0;
+    }
+    if (has_session && hold_ms == 0U) {
+        uint32_t now_us = board_micros();
         uint32_t value;
 
-        if (now_ms - last_send_ms >= SPEED_CMD_PERIOD_MS) {
+        if (now_us - last_send_us >= period_us) {
             /* Keeps the pace, but does not catch up after a long step of the handshake. */
-            last_send_ms = now_ms - last_send_ms < 2U * SPEED_CMD_PERIOD_MS
-                               ? last_send_ms + SPEED_CMD_PERIOD_MS
-                               : now_ms;
+            last_send_us = now_us - last_send_us < 2U * period_us ? last_send_us + period_us : now_us;
             send_speed();
             (void)freshness_tx_peek(&counter, &value);
             rekey = attack_poll(hs, tp, value);
         }
         rekey = rekey || freshness_tx_needs_rekey(&counter);
     }
-    board_blink(session == NULL ? 50U : attack_mode() == ATTACK_NONE ? 500U : 200U);
+    board_blink(!has_session ? 50U : attack_mode() == ATTACK_NONE ? 500U : 200U);
     return rekey;
 }
 
@@ -113,12 +135,33 @@ bool node_set_mode(const char *name)
 void node_report(void)
 {
     telemetry_begin("stat");
+    telemetry_uint("ms", board_millis());
     telemetry_str("mode", attack_name(attack_mode()));
-    telemetry_uint("sess", session != NULL ? 1U : 0U);
+    telemetry_uint("sess", has_session ? 1U : 0U);
     telemetry_uint("sent", frames_sent);
     telemetry_uint("atk", attack_frames_sent());
     telemetry_uint("atk_hs", attack_handshakes_sent());
     telemetry_uint("spd", speed);
     telemetry_uint("brk", brake ? 1U : 0U);
+    telemetry_uint("sign_cyc", sign_cycles);
     (void)telemetry_end();
+}
+
+void node_reset_counters(void)
+{
+    frames_sent = 0;
+    attack_reset_counters();
+}
+
+bool node_set_rate(uint32_t frames_per_s)
+{
+    period_us = frames_per_s == 0U ? 0U : 1000000U / frames_per_s;
+    return true;
+}
+
+bool node_hold(uint32_t ms)
+{
+    hold_start_ms = board_millis();
+    hold_ms = ms;
+    return true;
 }

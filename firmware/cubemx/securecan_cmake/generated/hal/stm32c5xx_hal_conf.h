@@ -755,7 +755,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_TIM Config #################################### */
-#define USE_HAL_TIM_MODULE                      0U
+#define USE_HAL_TIM_MODULE                      1U
 /* Enable the gating of the peripheral clock in the HAL_TIM_Init. */
 #define USE_HAL_TIM_CLK_ENABLE_MODEL            HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL TIM. */

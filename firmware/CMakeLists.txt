@@ -39,7 +39,7 @@ file(GLOB cube_generated CONFIGURE_DEPENDS ${CUBE}/generated/hal/mx_*.c)
 # HAL drivers in use. After enabling another peripheral in CubeMX2, add its driver here.
 set(cube_hal "")
 foreach(driver
-    "" _aes _cortex _dma _fdcan _flash_itf _gpio _hash _icache _pwr _q _rcc _rng _uart)
+    "" _aes _cortex _dma _fdcan _flash_itf _gpio _hash _icache _pwr _q _rcc _rng _tim _uart)
   list(APPEND cube_hal ${CUBE}/stm32c5xx_drivers/hal/stm32c5xx_hal${driver}.c)
 endforeach()
 
@@ -117,11 +117,14 @@ foreach(role IN LISTS NODE_ROLE)
     app/main.c
     app/node_${node}.c
     $<$<STREQUAL:${node},a>:app/attack.c>
+    $<$<STREQUAL:${node},b>:app/fail_safe.c>
     app/port_cli.c
     app/port_crypto.c
     app/port_nvm.c
     lib/cli/cli.c
     lib/cmac_hw/cmac_hw.c
+    lib/cmac_sw/aes256_sw.c
+    lib/cmac_sw/cmac_sw.c
     lib/freshness/freshness.c
     lib/handshake/handshake.c
     lib/isotp/isotp.c
@@ -131,7 +134,7 @@ foreach(role IN LISTS NODE_ROLE)
     lib/secoc/secoc.c
     lib/trng/trng.c)
   target_include_directories(securecan_${node} PRIVATE
-    lib/cli lib/cmac lib/cmac_hw lib/freshness lib/handshake lib/isotp lib/kdf lib/nvm lib/secmem
+    lib/cli lib/cmac lib/cmac_hw lib/cmac_sw lib/freshness lib/handshake lib/isotp lib/kdf lib/nvm lib/secmem
     lib/secoc lib/trng)
   target_link_libraries(securecan_${node} PRIVATE mlkem)
   # Phase 2 link test. Run it with tools/link_test.py.

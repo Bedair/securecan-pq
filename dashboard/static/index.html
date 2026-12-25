@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecureCAN PQ</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7;
+  --axis: #c2c2c2; --border: rgba(11,11,11,.10); --hover: rgba(11,11,11,.05);
+  --s1: #257de0; --s2: #f47230;
+  --good: #0aac23; --bad: #dc3c3d; --warn: #fbb315; --good-ink: #006c10; --bad-ink: #b32324;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030;
+    --axis: #474747; --border: rgba(255,255,255,.10); --hover: rgba(255,255,255,.07);
+    --s1: #338ced; --s2: #e76624;
+    --good-ink: #53c556; --bad-ink: #ff8080;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, main { max-width: 1500px; margin: 0 auto; padding: 0 16px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-top: 14px; padding-bottom: 12px; }
+h1 { font-size: 20px; margin: 0 8px 0 0; }
+h2 { font-size: 14px; margin: 0; }
+.sub { color: var(--ink-2); font-size: 12px; }
+main { display: grid; gap: 12px; grid-template-columns: repeat(12, 1fr); padding-bottom: 20px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.w4 { grid-column: span 4; } .w5 { grid-column: span 5; } .w7 { grid-column: span 7; }
+.w8 { grid-column: span 8; } .w12 { grid-column: span 12; }
+@media (max-width: 1000px) { .w4, .w5, .w7, .w8 { grid-column: span 12; } }
+.badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 4px 11px; font-size: 13px; white-space: nowrap; }
+.badge b { font-weight: 650; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--axis); flex: none; }
+.dot.good { background: var(--good); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 26px; }
+.group { display: flex; flex-direction: column; gap: 5px; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--surface); font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px 14px; }
+.tile .v { font-size: 22px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.tile .k { color: var(--ink-2); font-size: 12px; }
+.lamps { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.lamp { border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; gap: 12px; align-items: center; min-width: 0; }
+.bulb { width: 42px; height: 42px; border-radius: 50%; border: 2px solid var(--axis); flex: none; }
+.bulb.on { background: var(--bad); border-color: var(--bad); }
+.bulb.blink { animation: blink .2s steps(1) infinite; }
+@keyframes blink { 0% { background: var(--bad); border-color: var(--bad); } 50% { background: transparent; border-color: var(--axis); } }
+.lamp .v { font-size: 17px; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12px; }
+th, td { padding: 3px 8px 3px 0; white-space: nowrap; }
+.num { text-align: right; }
+.log { height: 420px; overflow: hidden; }
+.log td { border-top: 1px solid var(--grid); font-size: 13px; }
+.ok { color: var(--good-ink); font-weight: 600; } .no { color: var(--bad-ink); font-weight: 600; }
+tr.acted td { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); font-size: 12px; }
+.key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+.plot { position: relative; }
+canvas { display: block; width: 100%; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); border-radius: 6px; padding: 5px 8px; font-size: 12px; white-space: pre; display: none; z-index: 2; }
+.notice { font-size: 12px; color: var(--ink-2); min-height: 17px; }
+details { margin-top: 6px; } summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SecureCAN PQ</h1>
+  <span class="badge"><span class="dot" id="onA"></span>Node A <b id="onAt">offline</b></span>
+  <span class="badge"><span class="dot" id="onB"></span>Node B <b id="onBt">offline</b></span>
+  <span class="badge"><span class="dot" id="atkDot"></span>Attack <b id="atk">–</b></span>
+  <span class="badge"><span class="dot" id="proDot"></span><b id="pro">–</b></span>
+  <span class="badge">CMAC <b id="eng">–</b></span>
+  <span class="badge"><span class="dot" id="hsDot"></span>Session <b id="hsState">–</b></span>
+</header>
+<main>
+  <section class="card w12">
+    <div class="controls">
+      <div class="group"><span class="sub">Attack sent by node A</span><div class="row" id="attacks"></div></div>
+      <div class="group"><span class="sub">Node B</span><div class="row" id="protect"></div></div>
+      <div class="group"><span class="sub">CMAC on both nodes</span><div class="row" id="crypto"></div></div>
+      <div class="group"><span class="sub">Session and counters</span><div class="row">
+        <button id="rekey">REKEY</button><button id="reset">Reset counters</button></div></div>
+    </div>
+    <div class="notice" id="notice" role="status"></div>
+  </section>
+
+  <section class="card w5">
+    <div class="head"><h2>Brake</h2><span class="sub" id="brakeNote"></span></div>
+    <div class="lamps">
+      <div class="lamp"><span class="bulb" id="pedal"></span><div><div class="v" id="pedalT">–</div><div class="sub">Pedal, node A</div></div></div>
+      <div class="lamp"><span class="bulb" id="light"></span><div><div class="v" id="lightT">–</div><div class="sub">Brake light, node B</div></div></div>
+    </div>
+  </section>
+  <section class="card w7">
+    <div class="head"><h2>Frames at node B</h2><span class="sub">since the last reset</span></div>
+    <div class="tiles" id="counters"></div>
+  </section>
+
+  <section class="card w7">
+    <div class="head"><h2>Speed, last 10 seconds (‰)</h2>
+      <span class="legend"><span><span class="key" style="background:var(--s1);height:6px"></span>Commanded (valid frames)</span>
+      <span><span class="key" style="background:var(--s2)"></span>Applied by node B</span></span></div>
+    <div class="plot"><canvas id="speed" height="300"></canvas><div class="tip" id="speedTip"></div></div>
+  </section>
+  <section class="card w5">
+    <div class="head"><h2>Time to verify a frame (µs)</h2><span class="sub">last 1000 frames</span></div>
+    <div class="tiles" id="verify"></div>
+    <div class="plot"><canvas id="hist" height="180"></canvas><div class="tip" id="histTip"></div></div>
+    <details><summary>Show as table</summary><table id="histTable"></table></details>
+  </section>
+
+  <section class="card w7">
+    <div class="head"><h2>Frame log, newest first</h2><span class="sub">shaded: rejected, but acted on</span></div>
+    <div class="log"><table><thead><tr><th>Verdict</th><th class="num">ID</th><th class="num">Counter</th><th class="num">Speed</th><th>Brake</th><th>Acted on</th><th class="num">Verify µs</th></tr></thead><tbody id="log"></tbody></table></div>
+  </section>
+  <section class="card w5">
+    <div class="head"><h2>ML-KEM-768 handshake</h2><span class="sub" id="hsAge"></span></div>
+    <div class="tiles" id="hsTiles"></div>
+    <table style="margin-top:10px"><thead><tr><th>Step (ms)</th><th class="num">Node A</th><th class="num">Node B</th></tr></thead><tbody id="hsSteps"></tbody></table>
+    <div class="notice" id="hsHint">Step times appear with the next handshake: press REKEY.</div>
+    <div class="head" style="margin:16px 0 8px"><h2>Load</h2><span class="sub">last 250 ms</span></div>
+    <div class="tiles" id="loads"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const MHZ = 144, WINDOW_MS = 10000, KEEP = 1000, LOG_ROWS = 60;
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+const state = { online: {}, A: {}, B: {}, rx: [], verify: [], log: [], logDirty: true, rate: [], handshakeUntil: 0, lastFalse: 0 };
+let socket;
+
+/* --- Data --- */
+function handle(m) {
+  const now = performance.now(), node = state[m.n];
+  if (!node) return;
+  if (m.t === "cli" && !m.ok) notice(`Node ${m.n} refused ${m.cmd}: ${m.state}`);
+  if (m.t === "mode") { node.stat = Object.assign({}, node.stat, { mode: m.mode }); return; }
+  if (m.t === "hs") { if (m.state !== "CONFIRMED") node.failed = m.state; else { node.hs = m; node.failed = null; } return; }
+  if (m.t === "fs" && m.n === "B") {
+    node.stat = Object.assign({}, node.stat, { fs: m.on });
+    if (m.on) { state.rx.push({ at: now, applied: 0, light: 1, fs: 1 }); if (m.why === "TIMEOUT") notice(`Fail-safe ${(m.gap_us / 1000).toFixed(1)} ms after the last valid frame`); }
+    return;
+  }
+  if (m.t !== "rx") { node[m.t] = m; return; }
+  const p = { at: now };
+  if (m.ok) { p.commanded = m.spd; p.pedal = m.brk; state.pedal = m.brk; }
+  if (m.act) { p.applied = Math.min(m.spd, 1000); p.light = m.brk; state.light = m.brk; if (!m.ok && m.brk) state.lastFalse = now; }
+  if (m.ok || m.act) state.rx.push(p);
+  if (m.cyc) { state.verify.push(m.cyc / MHZ); if (state.verify.length > KEEP) state.verify.shift(); }
+  state.log.unshift(m); if (state.log.length > LOG_ROWS) state.log.pop();
+  state.logDirty = true;
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onmessage = event => {
+    const data = JSON.parse(event.data);
+    if (data.sent) { if (!data.sent.ok) notice(`Not sent: node ${data.sent.node} is not connected`); return; }
+    state.online = data.online;
+    data.messages.forEach(handle);
+  };
+  socket.onclose = () => { state.online = {}; notice("The dashboard server does not answer. Trying again …"); setTimeout(connect, 1000); };
+  socket.onopen = () => notice("");
+}
+
+let noticeTimer;
+function notice(text) { $("notice").textContent = text; clearTimeout(noticeTimer); if (text) noticeTimer = setTimeout(() => { $("notice").textContent = ""; }, 8000); }
+function send(node, cmd) { if (socket && socket.readyState === 1) socket.send(JSON.stringify({ node, cmd })); }
+
+/* --- Buttons --- */
+function choice(parent, options, click) {
+  for (const [value, label] of options) {
+    const b = el("button", label); b.dataset.value = value; b.setAttribute("aria-pressed", "false");
+    b.onclick = () => click(value); $(parent).append(b);
+  }
+}
+choice("attacks", ["NORMAL", "SPOOF", "REPLAY", "TAMPER", "HS_REPLAY"].map(m => [m, m]), v => send("A", "MODE " + v));
+choice("protect", [["PROTECTED", "PROTECTED"], ["UNPROTECTED", "UNPROTECTED"]], v => send("B", "MODE " + v));
+choice("crypto", [["HW", "Hardware"], ["SW", "Software"]], v => { send("A", "CRYPTO " + v); send("B", "CRYPTO " + v); state.verify = []; });
+$("rekey").onclick = () => { send("A", "REKEY"); state.handshakeUntil = performance.now() + 400; };
+$("reset").onclick = () => { send("A", "RESET_STATS"); send("B", "RESET_STATS"); state.verify = []; };
+function press(parent, value) { for (const b of $(parent).children) b.setAttribute("aria-pressed", String(b.dataset.value === value)); }
+
+/* --- Tiles and tables: built once, then only the text changes --- */
+function tiles(parent, names) {
+  return Object.fromEntries(names.map(([key, label]) => {
+    const t = el("div", undefined, "tile"), v = el("div", "–", "v"); t.append(v, el("div", label, "k")); $(parent).append(t); return [key, v];
+  }));
+}
+const counters = tiles("counters", [["acc", "accepted"], ["bad_tag", "BAD_TAG"], ["stale", "STALE"], ["far", "TOO_FAR"], ["no_sess", "NO_SESSION"], ["acted_bad", "rejected, acted on"], ["rate", "frames/s"]]);
+const verify = tiles("verify", [["last", "last"], ["mean", "mean"], ["max", "max"]]);
+const hsTiles = tiles("hsTiles", [["sess", "session"], ["total", "ms in total"], ["frames", "CAN FD frames"], ["tries", "tries"]]);
+const loads = tiles("loads", [["bus", "bus, %"], ["cpuA", "processor A, %"], ["cpuB", "processor B, %"]]);
+const steps = [["Encapsulate", h => h.encaps_cyc / MHZ / 1000], ["Decapsulate", h => h.decaps_cyc / MHZ / 1000], ["Transcript hash and HKDF", h => h.hkdf_cyc / MHZ / 1000], ["Sending on the bus", h => h.bus_us / 1000]].map(([name, f]) => {
+  const tr = el("tr"), a = el("td", "–", "num"), b = el("td", "–", "num"); tr.append(el("td", name), a, b); $("hsSteps").append(tr); return { f, a, b };
+});
+const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+const num = v => v === undefined ? "–" : Number(v).toLocaleString("en-US");
+const dot = (id, cls) => { $(id).className = "dot " + cls; };
+
+function renderText() {
+  const now = performance.now(), a = state.A, b = state.B, on = state.online;
+  for (const n of "AB") { dot("on" + n, on[n] ? "good" : "bad"); set($("on" + n + "t"), on[n] ? "online" : "offline"); }
+  const attack = a.stat && a.stat.mode, protect = b.stat && b.stat.mode;
+  set($("atk"), attack || "–"); dot("atkDot", !attack ? "" : attack === "NORMAL" ? "good" : "bad"); press("attacks", attack);
+  set($("pro"), protect || "–"); dot("proDot", !protect ? "" : protect === "PROTECTED" ? "good" : "bad"); press("protect", protect);
+  const ea = a.sys && a.sys.crypto, eb = b.sys && b.sys.crypto;
+  set($("eng"), !ea && !eb ? "–" : ea === eb || !ea || !eb ? (ea || eb) : `A ${ea}, B ${eb}`); press("crypto", ea === eb ? ea : null);
+
+  let hs = b.sys && a.sys ? (now < state.handshakeUntil || a.sys.hs === "HANDSHAKE" || b.sys.hs === "HANDSHAKE" ? "HANDSHAKE" : a.sys.hs === "CONFIRMED" && b.sys.hs === "CONFIRMED" ? "CONFIRMED" : "NO_SESSION") : "–";
+  if (!on.A || !on.B) hs = "–";
+  set($("hsState"), hs); dot("hsDot", hs === "CONFIRMED" ? "good" : hs === "HANDSHAKE" ? "warn" : hs === "–" ? "" : "bad");
+  if (a.sys) { set(hsTiles.sess, num(a.sys.sess)); set($("hsAge"), a.sys.hs === "NO_SESSION" ? "" : `last rekey ${Math.floor(a.sys.age_ms / 1000)} s ago` + (b.failed ? ` · node B refused the latest: ${b.failed}` : "")); }
+  if (a.hs) { set(hsTiles.total, (a.hs.total_us / 1000).toFixed(1)); set(hsTiles.frames, num(a.hs.frames)); set(hsTiles.tries, num(a.hs.tries)); }
+  $("hsHint").hidden = Boolean(a.hs && b.hs);
+  for (const s of steps) { if (a.hs) set(s.a, s.f(a.hs).toFixed(2)); if (b.hs) set(s.b, s.f(b.hs).toFixed(2)); }
+  if (b.sys) { set(loads.bus, b.sys.load.toFixed(2)); set(loads.cpuB, b.sys.cpu.toFixed(1)); }
+  if (a.sys) set(loads.cpuA, a.sys.cpu.toFixed(1));
+
+  if (b.stat) for (const k of ["acc", "bad_tag", "stale", "far", "no_sess", "acted_bad"]) set(counters[k], num(b.stat[k]));
+  if (b.stat && b.stat.ms !== state.rateMs) {
+    const total = ["acc", "bad_tag", "stale", "far", "no_sess"].reduce((x, k) => x + (b.stat[k] || 0), 0);
+    if (state.rate.length && total < state.rate[state.rate.length - 1].total) state.rate = [];
+    state.rate.push({ ms: b.stat.ms, total }); if (state.rate.length > 9) state.rate.shift();
+    state.rateMs = b.stat.ms;
+    const f = state.rate[0], l = state.rate[state.rate.length - 1];
+    if (l.ms > f.ms) set(counters.rate, ((l.total - f.total) * 1000 / (l.ms - f.ms)).toFixed(0));
+  }
+
+  const fs = b.stat && b.stat.fs, known = on.A && on.B;
+  const pedal = fs ? a.stat && a.stat.brk : state.pedal;
+  $("pedal").className = "bulb" + (on.A && pedal ? " on" : ""); set($("pedalT"), !on.A ? "–" : pedal ? "PRESSED" : "released");
+  $("light").className = "bulb" + (!on.B ? "" : fs ? " blink" : state.light ? " on" : ""); set($("lightT"), !on.B ? "–" : fs ? "FAIL-SAFE" : state.light ? "ON" : "off");
+  const wrong = known && !fs && now - state.lastFalse < 500;
+  set($("brakeNote"), wrong ? "⚠ false brake command acted on" : "");
+}
+
+function renderLog() {
+  if (!state.logDirty) return;
+  state.logDirty = false;
+  const rows = state.log.map(m => {
+    const tr = el("tr"); if (!m.ok && m.act) tr.className = "acted";
+    tr.append(el("td", m.ok ? "✓ accepted" : "✕ " + m.why, m.ok ? "ok" : "no"), el("td", "0x" + m.id.toString(16), "num"), el("td", num(m.ctr), "num"),
+      el("td", num(m.spd), "num"), el("td", m.brk ? "brake" : "–"), el("td", m.act ? "yes" : "no"), el("td", (m.cyc / MHZ).toFixed(2), "num"));
+    return tr;
+  });
+  $("log").replaceChildren(...rows);
+}
+
+/* --- Charts --- */
+function canvas(id) {
+  const c = $(id), h = Number(c.getAttribute("data-h") || c.getAttribute("height")), w = c.clientWidth, r = devicePixelRatio || 1;
+  if (!c.dataset.h) c.dataset.h = h;
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); c.style.height = h + "px"; }
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = "12px system-ui, 'Segoe UI', sans-serif"; g.lineWidth = 1; return { g, w, h };
+}
+const pointer = {};
+for (const id of ["speed", "hist"]) {
+  $(id).addEventListener("pointermove", e => { pointer[id] = e.offsetX; });
+  $(id).addEventListener("pointerleave", () => { delete pointer[id]; $(id + "Tip").style.display = "none"; });
+}
+function tip(id, x, w, text) {
+  const t = $(id + "Tip"); t.textContent = text; t.style.display = "block"; t.style.top = "8px";
+  t.style.left = (x > w / 2 ? x - t.offsetWidth - 10 : x + 10) + "px";
+}
+
+function drawSpeed() {
+  const { g, w, h } = canvas("speed"), now = performance.now(), L = 62, R = w - 12, T = 8, B = h - 76;
+  while (state.rx.length && state.rx[0].at < now - WINDOW_MS - 500) state.rx.shift();
+  const x = at => R - (now - at) / WINDOW_MS * (R - L), y = v => B - v / 1000 * (B - T);
+  g.textBaseline = "middle"; g.textAlign = "right";
+  for (const v of [0, 250, 500, 750, 1000]) { g.strokeStyle = v ? css("--grid") : css("--axis"); g.beginPath(); g.moveTo(L, Math.round(y(v)) + .5); g.lineTo(R, Math.round(y(v)) + .5); g.stroke(); g.fillStyle = css("--ink-2"); g.fillText(v, L - 8, y(v)); }
+  g.save(); g.beginPath(); g.rect(L, 0, R - L, h); g.clip();
+  for (const [key, color, width] of [["commanded", "--s1", 6], ["applied", "--s2", 2]]) {
+    g.strokeStyle = css(color); g.lineWidth = width; g.lineJoin = "round"; g.globalAlpha = key === "commanded" ? .55 : 1; g.beginPath();
+    let last = null;
+    for (const p of state.rx) {
+      if (p[key] === undefined) continue;
+      if (last && key === "commanded" && p.at - last.at > 250) last = null;
+      if (!last) g.moveTo(x(p.at), y(p[key])); else { if (Math.abs(p[key] - last[key]) > 60) g.lineTo(x(p.at), y(last[key])); g.lineTo(x(p.at), y(p[key])); }
+      last = p;
+    }
+    if (last && key === "applied") g.lineTo(R, y(last[key]));
+    g.stroke(); g.globalAlpha = 1;
+  }
+  /* Brake: what the driver asked for, and what the light did. */
+  const strips = [["pedal", B + 14], ["light", B + 34]];
+  for (const [key, top] of strips) {
+    g.fillStyle = css("--grid"); g.fillRect(L, top, R - L, 12); g.fillStyle = css("--bad");
+    let from = null;
+    for (const p of state.rx) {
+      if (p[key] === undefined) continue;
+      if (p[key] && from === null) from = p.at; else if (!p[key] && from !== null) { g.fillRect(x(from), top, Math.max(2, x(p.at) - x(from)), 12); from = null; }
+    }
+    if (from !== null) g.fillRect(x(from), top, R - x(from), 12);
+  }
+  g.restore();
+  g.fillStyle = css("--ink-2"); g.textAlign = "right"; g.fillText("Pedal", L - 8, B + 20); g.fillText("Light", L - 8, B + 40);
+  g.textAlign = "center"; for (const s of [10, 8, 6, 4, 2]) g.fillText(`−${s} s`, Math.max(L + 14, R - s * 1000 / WINDOW_MS * (R - L)), h - 10); g.textAlign = "right"; g.fillText("now", R, h - 10);
+  if (pointer.speed > L && pointer.speed < R) {
+    const at = now - (R - pointer.speed) / (R - L) * WINDOW_MS, v = {};
+    for (const p of state.rx) { if (p.at > at) break; Object.assign(v, p); }
+    g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(pointer.speed, T); g.lineTo(pointer.speed, B + 46); g.stroke();
+    tip("speed", pointer.speed, w, `Commanded ${v.commanded ?? "–"}\nApplied ${v.applied ?? "–"}\nPedal ${v.pedal ? "pressed" : "released"}, light ${v.light ? "on" : "off"}`);
+  }
+}
+
+function drawHist() {
+  const values = state.verify, { g, w, h } = canvas("hist"), L = 44, R = w - 8, T = 10, B = h - 24;
+  if (!values.length) return;
+  const max = values.reduce((a, b) => Math.max(a, b), 0), mean = values.reduce((a, b) => a + b, 0) / values.length;
+  set(verify.last, values[values.length - 1].toFixed(2)); set(verify.mean, mean.toFixed(2)); set(verify.max, max.toFixed(2));
+  /* Fixed bins of 1 µs from 0 to 20, so that hardware and software can be compared. */
+  const bins = new Array(20).fill(0); for (const v of values) bins[Math.min(19, Math.floor(v))]++;
+  const top = Math.max(...bins), bw = (R - L) / 20;
+  g.textBaseline = "middle"; g.textAlign = "right"; g.fillStyle = css("--ink-2");
+  for (const f of [0, .5, 1]) { const y = Math.round(B - f * (B - T)) + .5; g.strokeStyle = f ? css("--grid") : css("--axis"); g.beginPath(); g.moveTo(L, y); g.lineTo(R, y); g.stroke(); g.fillText(Math.round(top * f), L - 8, y); }
+  g.fillStyle = css("--s1");
+  bins.forEach((n, i) => { if (!n) return; const bh = Math.max(2, n / top * (B - T)); g.beginPath(); g.roundRect(L + i * bw + 1, B - bh, bw - 2, bh, [Math.min(4, bh), Math.min(4, bh), 0, 0]); g.fill(); });
+  g.fillStyle = css("--ink-2"); g.textAlign = "center"; for (let i = 0; i <= 20; i += 5) g.fillText(i === 20 ? "20+" : i, L + i * bw - (i === 20 ? 8 : 0), h - 10);
+  const i = Math.floor((pointer.hist - L) / bw);
+  if (i >= 0 && i < 20) tip("hist", pointer.hist, w, `${i} to ${i === 19 ? "…" : i + 1} µs: ${bins[i]} frames`);
+  if ($("histTable").parentElement.open) $("histTable").replaceChildren(...bins.flatMap((n, k) => { if (!n) return []; const tr = el("tr"); tr.append(el("td", `${k} to ${k === 19 ? "…" : k + 1} µs`), el("td", n + " frames", "num")); return [tr]; }));
+}
+
+function frame() { renderText(); renderLog(); drawSpeed(); drawHist(); requestAnimationFrame(frame); }
+connect(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

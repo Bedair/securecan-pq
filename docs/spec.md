@@ -174,9 +174,9 @@ Both nodes run one bare-metal code base (no RTOS) built with STM32CubeMX2, HAL2 
 | `freshness` | Per-session counter, window check, rekey trigger |
 | `can_link` | FDCAN init (500 k / 2 M, BRS), TX queue, RX interrupt into a ring buffer, ID filters; PE2 low for the transceiver |
 | `nvm` | Protected flash page for the node’s ML-KEM decapsulation key and the peer’s encapsulation key |
-| `telemetry` | One JSON line per event over the ST-LINK virtual COM; counters every 250 ms |
-| `cli` | `PROV`, `REKEY`, `STATS`, `MODE <name>`, `CRYPTO hw/sw`, `RESET_STATS` |
-| `metrics` | DWT cycle counter timing of every crypto step, peak-stack watermark, CPU-load estimate |
+| `telemetry` | One JSON line per event over the ST-LINK virtual COM; counters, session state, bus load and CPU load every 250 ms |
+| `cli` | `PROV`, `REKEY`, `STATS`, `MODE <name>`, `CRYPTO HW/SW`, `RESET_STATS`; for tests also `CUT <ms>` (off the bus) and, on Node A, `RATE <frames/s>` and `HOLD <ms>` (no SPEED\_CMD) |
+| `metrics` | DWT cycle counter timing of every crypto step, peak-stack watermark, CPU load from an idle-loop counter |
 
 **Node A – initiator, sensor and attacker**
 
@@ -196,7 +196,7 @@ Both nodes run one bare-metal code base (no RTOS) built with STM32CubeMX2, HAL2 
 - RX ISR queues frames; the main loop verifies each one and only then updates the applied speed and the brake light.
 - LD1 is the brake light: solid on for a valid brake command, off otherwise, fast blinking (5 Hz) in fail-safe.
 - The user button toggles PROTECTED / UNPROTECTED. UNPROTECTED acts on any frame on 0x100 (still verifies and logs, so the dashboard shows what would have been rejected). The handshake is always enforced.
-- Fail-safe: no valid SPEED\_CMD for 200 ms → speed 0 and brake applied, LD1 blinks fast. Only a valid frame ends it.
+- Fail-safe: no valid SPEED\_CMD for 200 ms → speed 0 and brake applied, LD1 blinks fast. A hardware timer (TIM2) interrupt does this independently of the main loop, so an ML-KEM computation cannot delay it; the 200 ms count from the arrival of the last valid frame. Only a valid frame ends it.
 - Each frame produces a telemetry event: accepted, or rejected with a reason (`BAD_TAG`, `STALE`, `TOO_FAR`, `NO_SESSION`), plus verify time in cycles. Each handshake reports its steps and timings.
 
 ## PC dashboard and telemetry
@@ -221,10 +221,14 @@ A Python tool reads both boards' virtual COM ports and serves one local browser 
 ```
 {"n":"B","t":"rx","id":256,"ctr":1042,"spd":512,"brk":0,"ok":1,"cyc":2310}
 {"n":"B","t":"rx","id":256,"ctr":1041,"ok":0,"why":"STALE","cyc":2298}
-{"n":"B","t":"stat","acc":5120,"bad_tag":37,"stale":12,"far":0,"load":3.1}
+{"n":"B","t":"stat","acc":5120,"bad_tag":37,"stale":12,"far":0}
+{"n":"B","t":"sys","hs":"CONFIRMED","sess":7,"age_ms":8250,"crypto":"HW","load":0.72,"cpu":0.61}
+{"n":"B","t":"fs","on":1,"why":"TIMEOUT","gap_us":200001,"seen_us":200012}
 {"n":"A","t":"mode","mode":"REPLAY"}
 {"n":"B","t":"hs","sess":7,"state":"CONFIRMED","encaps_cyc":0,"decaps_cyc":0,"hkdf_cyc":0,"bus_us":0,"frames":40}
 ```
+
+`load` is the calculated bus load and `cpu` the CPU load, both in percent. In `fs`, `gap_us` is the time from the last valid frame to the safe output. No line ever carries key material.
 
 The dashboard sends CLI commands (`MODE`, `CRYPTO`, `RESET_STATS`, REKEY). Attacks are started only from there; the buttons are the brake pedal on Node A and the protection toggle on Node B.
 
@@ -258,7 +262,8 @@ Correctness is proven on the PC first with published test vectors, then on the b
 - 10-minute soak in NORMAL: zero rejects, zero fail-safe triggers.
 - Each attack mode for 60 s in PROTECTED: 100 % of attack frames rejected, 0 legitimate frames rejected.
 - Power-cycle either node 20 times: a new handshake each time, no frame from an older session accepted.
-- Cable pull: fail-safe within 200 ms (scope or timestamped telemetry).
+- Cable pull: fail-safe at 200 ms (scope or timestamped telemetry).
+- Frames stop while Node B computes ML-KEM, 100 times: the fail-safe still comes at 200 ms.
 
 **Measurements to publish (fill from the boards)**
 
@@ -271,6 +276,8 @@ Correctness is proven on the PC first with published test vectors, then on the b
 | Full handshake, power-up to CONFIRMED (ms) | GPIO toggles, logic analyser |  |  |
 | Peak stack during handshake (KB) | Stack watermark |  |  |
 | Flash used by PQC code (KB) | Linker map |  |  |
+| Flash and static RAM used by all security code (KB) | Linker map |  |  |
+| Highest secured frame rate without loss (frames/s) | Freshness counters |  |  |
 | AES-256-CMAC sign per frame (µs) | DWT cycles / core clock |  |  |
 | AES-256-CMAC verify per frame (µs) | DWT cycles / core clock |  |  |
 | End-to-end latency, pedal read to brake light update (µs) | GPIO toggles, logic analyser |  |  |

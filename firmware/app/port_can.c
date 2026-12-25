@@ -1,5 +1,6 @@
 /* can_link's hardware port: FDCAN1 as configured in CubeMX2 (500 kbit/s, 2 Mbit/s, delay
  * compensation). The filters and the mode are set here, because they depend on the program. */
+#include "board.h"
 #include "can_link.h"
 #include "can_link_port.h"
 #include "mx_fdcan1.h"
@@ -76,11 +77,12 @@ void HAL_FDCAN_RxFifo0Callback(hal_fdcan_handle_t *hfdcan, uint32_t interrupts)
 {
     hal_fdcan_rx_header_t header;
     uint8_t data[CAN_LINK_MAX_DATA];
+    uint32_t received_at = board_cycles();
 
     if ((interrupts & HAL_FDCAN_IT_RX_FIFO_0_MSG_LOST) != 0U) {
         can_link_isr_hw_lost();
     }
     while (HAL_FDCAN_GetReceivedMessage(hfdcan, HAL_FDCAN_RX_FIFO_0, &header, data) == HAL_OK) {
-        can_link_isr_received(header.b.identifier, (uint8_t)header.b.data_length, data);
+        can_link_isr_received(header.b.identifier, (uint8_t)header.b.data_length, data, received_at);
     }
 }

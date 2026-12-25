@@ -60,7 +60,7 @@ random moment the flash could be too short to see.
 - **Fail-safe** (speed 0, brake on): no valid frame for 200 ms, or no session. Rejected frames do not count.
 - LD1 is the brake light, see above. In fail-safe the brake counts as applied, and LD1 blinks.
 - Every frame is reported with its verdict, whether it was acted on, and the time to verify it. Counters
-  follow every 250 ms. The bus load field of the spec is left for Phase 7.
+  follow every 250 ms. Bus load came with Phase 7.
 
 | Command | Effect |
 | --- | --- |
@@ -135,8 +135,8 @@ python tools/attack_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b COM1
 
 ## Known limits
 
-- Node B calculates ML-KEM in steps of up to about 12 ms, and nothing else runs meanwhile. If the link
-  fails just then, the fail-safe can come that much later than 200 ms.
+- Fixed in Phase 7: the fail-safe could come up to about 12 ms late while node B calculated ML-KEM. It is
+  now a timer interrupt, see `phase7.md`.
 - A frame that is right but `TOO_FAR` can only follow after more than 4096 lost frames that node A
   believes sent. Then the link needs a `REKEY`. This did not happen in the 90 s interruptions.
 - Forged and repeated REQUESTs were tested on the host only.

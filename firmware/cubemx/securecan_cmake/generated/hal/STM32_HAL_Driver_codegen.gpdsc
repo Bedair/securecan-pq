@@ -397,7 +397,7 @@
     <condition id="HAL CORE GPIO DMA Init and TIM">
       <description>STMicroelectronics HAL TIM Init dependencies</description>
       <require condition="HAL CORE GPIO DMA Init"/>
-      <require Cclass="Device" Cgroup="STM32 LL" Csub="TIM"/>
+      <require Cclass="Device" Cgroup="STM32 HAL" Csub="TIM"/>
     </condition>
     <condition id="HAL CORE GPIO DMA Init and LPTIM">
       <description>STMicroelectronics HAL LPTIM Init dependencies</description>
@@ -643,6 +643,13 @@
         <file category="header" name="mx_def.h" />
         <file category="header" name="stm32_external_env.h" />
         <file category="other" name="mx_stm32c5xx_hal_drivers_license.md" />
+      </files>
+    </component>
+    <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="TIM"   Cversion="2.2.0" condition="HAL CORE GPIO DMA Init and TIM">
+      <description>TO BE DEFINED</description>
+      <files>
+        <file category="source" name="mx_tim2.c" />
+        <file category="header" name="mx_tim2.h" />
       </files>
     </component>
     <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="UART"   Cversion="2.2.0" condition="HAL CORE GPIO DMA Init and UART">

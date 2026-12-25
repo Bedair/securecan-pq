@@ -5,12 +5,14 @@
   1. Every attack with node B PROTECTED, then with node B UNPROTECTED, 60 s each (--seconds).
   2. Node B restarts alone, node A restarts alone.
   3. Each node is cut off the bus (its CAN transceiver goes to standby) and comes back.
+  4. The frames stop while node B is busy with ML-KEM: the fail-safe must still come after 200 ms.
 
 By hand: --cable waits for you to pull and replug the CAN cable; --pedal waits for you to press and
 release node A's button, the brake pedal. Leave the pedal alone during the other tests.
 Provision the boards first. Flashes both boards. Exit code 0 = passed.
 """
 import argparse
+import random
 import subprocess
 import sys
 import time
@@ -170,6 +172,33 @@ def test_cut(a, b, problems):
                   f"after the end; went bus-off {diag(board)['boff'] - before['boff']} times", flush=True)
 
 
+def test_busy(a, b, trials, problems):
+    """Node A stops its frames, and a handshake is started so that node B is calculating when the 200 ms
+    are over. Random delays, so the calculation is hit at every point."""
+    tripped, seen = [], []
+    for i in range(trials):
+        a.clear()
+        b.clear()
+        a.send("HOLD 450")
+        time.sleep(random.uniform(0.125, 0.2))
+        a.send("REKEY")
+        on = b.wait("fs", 1, lambda m: m["on"] == 1)
+        off = b.wait("fs", 1, lambda m: m["on"] == 0)
+        if on is None or off is None:
+            problems.append(f"busy trial {i + 1}: {'no fail-safe' if on is None else 'no recovery'}")
+            continue
+        tripped.append(on["gap_us"] / 1000)
+        seen.append(on["seen_us"] / 1000)
+    late = [s for s in seen if s > FAIL_SAFE_MS + 1]
+    print(f"  {len(tripped)} times: safe output {min(tripped):.3f} to {max(tripped):.3f} ms after the last "
+          f"valid frame arrived\n  the main loop was busy in {len(late)} of them and noticed only after up "
+          f"to {max(seen):.3f} ms", flush=True)
+    if max(tripped) > FAIL_SAFE_MS + 0.1:
+        problems.append(f"fail-safe after {max(tripped):.3f} ms")
+    if len(late) < trials // 10:
+        problems.append(f"node B was busy in only {len(late)} trials: this proves little")
+
+
 def test_cable(a, b, problems):
     before = {x.name: diag(x) for x in (a, b)}
     print("Pull the CAN cable now, wait a few seconds, and plug it in again (60 s).", flush=True)
@@ -208,7 +237,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--cable", action="store_true")
     parser.add_argument("--pedal", action="store_true")
-    parser.add_argument("--only", choices=("attacks", "restart", "cut"))
+    parser.add_argument("--only", choices=("attacks", "restart", "cut", "busy"))
     args = parser.parse_args()
 
     log_path = ROOT / "captures" / time.strftime("attack_%Y%m%d_%H%M%S.txt")
@@ -250,6 +279,10 @@ def main():
                 print("3. node cut off the bus")
                 collect((a, b), 0.5)
                 test_cut(a, b, problems)
+            if args.only in (None, "busy"):
+                print("4. frames stop while node B is busy")
+                collect((a, b), 0.5)
+                test_busy(a, b, 100, problems)
     print("problems: " + ("; ".join(problems) if problems else "none"))
     print(f"{'FAILED' if problems else 'PASSED'}, log: {log_path}")
     return 1 if problems else 0

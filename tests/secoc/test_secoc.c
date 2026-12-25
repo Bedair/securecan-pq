@@ -11,27 +11,27 @@ static const uint8_t KEY_2[32] = {4, 5, 6};
 static const uint8_t KEY_3[32] = {7, 8, 9};
 static const uint8_t PAYLOAD[4] = {0x00, 0x02, 0x01, 0x00}; /* Speed 512, brake */
 
-static cmac_hw_t key_1;
-static cmac_hw_t key_2;
-static cmac_hw_t key_3;
+static secoc_key_t key_1;
+static secoc_key_t key_2;
+static secoc_key_t key_3;
 static secoc_rx_t rx;
 
-static void make(const cmac_hw_t *key, uint32_t counter, uint8_t frame[16])
+static void make(const secoc_key_t *key, uint32_t counter, uint8_t frame[16])
 {
     CHECK(secoc_sign(key, SECOC_SPEED_CMD, PAYLOAD, counter, frame));
 }
 
-static secoc_verdict_t receive(const cmac_hw_t *key, uint32_t counter)
+static secoc_verdict_t receive(const secoc_key_t *key, uint32_t counter)
 {
     uint8_t frame[16];
     make(key, counter, frame);
     return secoc_rx_verify(&rx, SECOC_SPEED_CMD, frame);
 }
 
-static void restart(const cmac_hw_t *key)
+static void restart(const secoc_key_t *key)
 {
     secoc_rx_init(&rx);
-    secoc_rx_new_session(&rx, key);
+    secoc_rx_new_session(&rx, &key->hw);
 }
 
 /* The frame, byte by byte as the specification has it, with the MAC from the other CMAC. */
@@ -127,9 +127,9 @@ static void test_sessions(void)
     CHECK(receive(&key_1, 0) == SECOC_NO_SESSION);
 
     /* Rekey: the old session goes on until the new one is used, with its own counter. */
-    secoc_rx_new_session(&rx, &key_1);
+    secoc_rx_new_session(&rx, &key_1.hw);
     CHECK(receive(&key_1, 0) == SECOC_OK && receive(&key_1, 1) == SECOC_OK);
-    secoc_rx_new_session(&rx, &key_2);
+    secoc_rx_new_session(&rx, &key_2.hw);
     CHECK(receive(&key_1, 1) == SECOC_STALE); /* No replay in between */
     CHECK(receive(&key_1, 2) == SECOC_OK);
     CHECK(receive(&key_3, 3) == SECOC_BAD_TAG);
@@ -141,17 +141,17 @@ static void test_sessions(void)
     /* A rejected frame of the new session does not end the old one. */
     restart(&key_1);
     CHECK(receive(&key_1, 0) == SECOC_OK);
-    secoc_rx_new_session(&rx, &key_2);
+    secoc_rx_new_session(&rx, &key_2.hw);
     CHECK(receive(&key_2, 5000) == SECOC_TOO_FAR && receive(&key_1, 1) == SECOC_OK);
 
     /* The sender never learned of key 2 (its confirmation was lost): key 1 stays until key 3. */
-    secoc_rx_new_session(&rx, &key_3);
+    secoc_rx_new_session(&rx, &key_3.hw);
     CHECK(receive(&key_1, 2) == SECOC_OK);
     CHECK(receive(&key_2, 0) == SECOC_BAD_TAG);
     CHECK(receive(&key_3, 0) == SECOC_OK);
     CHECK(receive(&key_1, 3) == SECOC_BAD_TAG);
 
-    secoc_rx_new_session(&rx, &key_1);
+    secoc_rx_new_session(&rx, &key_1.hw);
     secoc_rx_clear(&rx);
     CHECK(cleared(&rx.current) && cleared(&rx.previous));
     CHECK(receive(&key_3, 1) == SECOC_NO_SESSION && receive(&key_1, 0) == SECOC_NO_SESSION);
@@ -176,14 +176,57 @@ static void test_aes_fault(void)
     test_only_aes_blocks_until_fault = UINT32_MAX;
 }
 
+static void make_key(secoc_key_t *key, const uint8_t bytes[32])
+{
+    cmac_hw_t session;
+
+    CHECK(cmac_hw_init(&session, bytes) && secoc_key_init(key, &session));
+}
+
+/* Either engine accepts the other's frames, and rejects the same ones. */
+static void test_engines(void)
+{
+    uint8_t hw[16];
+    uint8_t sw[16];
+    cmac_hw_t none = {0};
+    secoc_key_t empty;
+
+    CHECK(!secoc_uses_software());
+    make(&key_1, 7, hw);
+    secoc_use_software(true);
+    CHECK(secoc_uses_software());
+    make(&key_1, 7, sw);
+    CHECK(memcmp(hw, sw, sizeof hw) == 0);
+    test_only_aes_blocks_until_fault = 0; /* The AES block is not used */
+    restart(&key_1);
+    CHECK(secoc_rx_verify(&rx, SECOC_SPEED_CMD, hw) == SECOC_OK);
+    test_only_aes_blocks_until_fault = UINT32_MAX;
+    test_format();
+    test_every_bit();
+    test_window();
+    test_sessions();
+    secoc_use_software(false);
+    restart(&key_1);
+    CHECK(secoc_rx_verify(&rx, SECOC_SPEED_CMD, sw) == SECOC_OK);
+
+    CHECK(!secoc_key_init(&empty, &none));
+    CHECK(!secoc_sign(&empty, SECOC_SPEED_CMD, PAYLOAD, 0, hw));
+    secoc_use_software(true);
+    CHECK(!secoc_sign(&empty, SECOC_SPEED_CMD, PAYLOAD, 0, hw));
+    secoc_use_software(false);
+}
+
 int main(void)
 {
-    CHECK(cmac_hw_init(&key_1, KEY_1) && cmac_hw_init(&key_2, KEY_2) && cmac_hw_init(&key_3, KEY_3));
+    make_key(&key_1, KEY_1);
+    make_key(&key_2, KEY_2);
+    make_key(&key_3, KEY_3);
     test_format();
     test_every_bit();
     test_window();
     test_limit();
     test_sessions();
     test_aes_fault();
+    test_engines();
     return 0;
 }

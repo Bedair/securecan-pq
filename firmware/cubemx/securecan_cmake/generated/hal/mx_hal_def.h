@@ -36,6 +36,7 @@ extern "C" {
 #include "mx_icache.h"
 #include "mx_rcc.h"
 #include "mx_rng.h"
+#include "mx_tim2.h"
 #include "mx_usart2.h"
 /* Exported types ------------------------------------------------------------*/
 /* Exported constants --------------------------------------------------------*/
@@ -95,6 +96,12 @@ extern "C" {
     RNG: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_rng_init
+    ************************************************************* */
+
+  /* *************************************************************
+    TIM2: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim2_init
     ************************************************************* */
 
   /* *************************************************************
@@ -162,6 +169,12 @@ extern "C" {
     ************************************************************* */
 
   /* *************************************************************
+    TIM2: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim2_deinit
+    ************************************************************* */
+
+  /* *************************************************************
     USART2: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_usart2_uart_deinit
@@ -199,6 +212,12 @@ extern "C" {
     RNG: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_rng_gethandle
+    ************************************************************* */
+
+  /* *************************************************************
+    TIM2: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim2_gethandle
     ************************************************************* */
 
   /* *************************************************************

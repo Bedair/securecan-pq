@@ -38,6 +38,16 @@ static void reset(void)
 
 int main(void)
 {
+    reset();
+    telemetry_begin("x");
+    telemetry_hundredths("a", 0);
+    telemetry_hundredths("b", 7);
+    telemetry_hundredths("c", 10050);
+    CHECK(telemetry_end());
+    drain();
+    CHECK(strcmp(out, "{\"n\":\"A\",\"t\":\"x\",\"a\":0.00,\"b\":0.07,\"c\":100.50}\n") == 0 ||
+          strcmp(out, "{\"n\":\"A\",\"t\":\"x\",\"a\":0.00,\"b\":0.07,\"c\":100.50}\r\n") == 0);
+
     char long_text[300];
 
     reset();

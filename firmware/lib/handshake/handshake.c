@@ -453,6 +453,11 @@ bool hs_idle(const hs_t *hs)
     return hs->phase == HS_DONE || hs->phase == HS_STOPPED;
 }
 
+bool hs_running(const hs_t *hs)
+{
+    return hs->phase == HS_RUNNING;
+}
+
 const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len)
 {
     *len = message_len(type);

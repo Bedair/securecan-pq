@@ -65,19 +65,33 @@ void telemetry_begin(const char *type)
     telemetry_str("t", type);
 }
 
-void telemetry_uint(const char *key, uint32_t value)
+/* At least min_digits digits. */
+static void put_uint(uint32_t value, size_t min_digits)
 {
     char digits[10];
     size_t n = 0U;
 
-    put_key(key);
     do {
         digits[n++] = (char)('0' + (value % 10U));
         value /= 10U;
-    } while (value != 0U);
+    } while (value != 0U || n < min_digits);
     while (n > 0U) {
         put_char(digits[--n]);
     }
+}
+
+void telemetry_uint(const char *key, uint32_t value)
+{
+    put_key(key);
+    put_uint(value, 1U);
+}
+
+void telemetry_hundredths(const char *key, uint32_t value)
+{
+    put_key(key);
+    put_uint(value / 100U, 1U);
+    put_char('.');
+    put_uint(value % 100U, 2U);
 }
 
 void telemetry_str(const char *key, const char *value)

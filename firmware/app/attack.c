@@ -22,7 +22,7 @@ static recording_t running;
 static recording_t previous;
 
 static attack_mode_t mode;
-static cmac_hw_t attacker_key; /* Random; no relation to any session */
+static secoc_key_t attacker_key; /* Random; no relation to any session */
 static uint8_t latest[SECOC_FRAME_BYTES];
 static uint8_t captured[SECOC_FRAME_BYTES];
 static bool have_latest;
@@ -37,12 +37,14 @@ static const uint8_t EVIL_PAYLOAD[SECOC_PAYLOAD_BYTES] = {SPEED_MAX & 0xFFU, SPE
 bool attack_set_mode(attack_mode_t new_mode)
 {
     uint8_t key[CMAC_KEY_BYTES];
+    cmac_hw_t random;
 
     mode = ATTACK_NONE;
     step = 0;
     frames_waited = 0;
     if (new_mode == ATTACK_SPOOF &&
-        (randombytes(key, sizeof key) != 0 || !cmac_hw_init(&attacker_key, key))) {
+        (randombytes(key, sizeof key) != 0 || !cmac_hw_init(&random, key) ||
+         !secoc_key_init(&attacker_key, &random))) {
         return false;
     }
     memcpy(captured, latest, sizeof captured);
@@ -190,4 +192,10 @@ uint32_t attack_frames_sent(void)
 uint32_t attack_handshakes_sent(void)
 {
     return handshakes_sent;
+}
+
+void attack_reset_counters(void)
+{
+    frames_sent = 0;
+    handshakes_sent = 0;
 }

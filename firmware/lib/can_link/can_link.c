@@ -19,6 +19,7 @@ static atomic_uint rx_tail;
 static atomic_uint rx_frames;
 static atomic_uint rx_overflow;
 static atomic_uint rx_hw_lost;
+static atomic_uint rx_bus_time;
 
 /* Written by the main loop only; the interrupt-side fields stay zero in here. */
 static can_link_stats_t main_stats;
@@ -47,7 +48,19 @@ bool can_link_init(can_link_mode_t mode, const uint32_t *rx_ids, size_t rx_id_co
     atomic_store(&rx_frames, 0U);
     atomic_store(&rx_overflow, 0U);
     atomic_store(&rx_hw_lost, 0U);
+    atomic_store(&rx_bus_time, 0U);
     return can_port_start(mode == CAN_LINK_LOOPBACK, rx_ids, rx_id_count);
+}
+
+uint32_t can_link_frame_time(uint8_t len)
+{
+    /* At 500 kbit/s: start, identifier and control bits up to the rate switch (17); CRC delimiter,
+     * acknowledge (2), end of frame (7), gap (3). At 2 Mbit/s: ESI, length (4), data, and the CRC with
+     * its stuff count and fixed stuff bits (27, or 32 above 16 bytes). */
+    uint32_t slow_bits = 17U + 13U;
+    uint32_t fast_bits = 5U + 8U * len + (len <= 16U ? 27U : 32U);
+
+    return 4U * slow_bits + fast_bits;
 }
 
 bool can_link_send(const can_frame_t *frame)
@@ -62,6 +75,7 @@ bool can_link_send(const can_frame_t *frame)
         return false;
     }
     main_stats.tx_queued++;
+    main_stats.bus_time += can_link_frame_time(frame->len);
     return true;
 }
 
@@ -112,13 +126,15 @@ void can_link_get_stats(can_link_stats_t *stats)
     stats->rx_frames = atomic_load(&rx_frames);
     stats->rx_overflow = atomic_load(&rx_overflow);
     stats->rx_hw_lost = atomic_load(&rx_hw_lost);
+    stats->bus_time += atomic_load(&rx_bus_time);
 }
 
-void can_link_isr_received(uint32_t id, uint8_t dlc, const uint8_t *data)
+void can_link_isr_received(uint32_t id, uint8_t dlc, const uint8_t *data, uint32_t received_at)
 {
     unsigned head = atomic_load_explicit(&rx_head, memory_order_relaxed);
 
     atomic_fetch_add(&rx_frames, 1U);
+    atomic_fetch_add(&rx_bus_time, can_link_frame_time(DLC_TO_LEN[dlc & 0xFU]));
     if (head - atomic_load_explicit(&rx_tail, memory_order_acquire) >= CAN_LINK_RX_CAPACITY) {
         atomic_fetch_add(&rx_overflow, 1U);
         return;
@@ -127,6 +143,7 @@ void can_link_isr_received(uint32_t id, uint8_t dlc, const uint8_t *data)
     slot->id = id;
     slot->len = DLC_TO_LEN[dlc & 0xFU];
     memcpy(slot->data, data, slot->len);
+    slot->received_at = received_at;
     atomic_store_explicit(&rx_head, head + 1U, memory_order_release);
 }
 

@@ -11,7 +11,7 @@
 #include "handshake.h"
 #include "isotp.h"
 
-#define SPEED_CMD_PERIOD_MS 20U
+#define SPEED_CMD_RATE      50U   /* Frames per second */
 #define SPEED_MAX           1000U /* Per mille */
 #define SPEED_FLAG_BRAKE    0x01U
 
@@ -24,6 +24,9 @@ typedef struct {
 } node_t;
 
 extern const node_t NODE;
+
+/* Once, before anything else here. */
+bool node_init(void);
 
 /* A new session was confirmed, or NULL: there is none any more. */
 void node_set_session(const hs_t *hs);
@@ -39,5 +42,12 @@ bool node_set_mode(const char *name);
 
 /* Counters, every 250 ms. */
 void node_report(void);
+void node_reset_counters(void);
+
+/* For measurements, node A only; false on node B.
+ * Rate: SPEED_CMD frames per second, 0 = as many as the bus takes.
+ * Hold: send no application frames for that long. */
+bool node_set_rate(uint32_t frames_per_s);
+bool node_hold(uint32_t ms);
 
 #endif

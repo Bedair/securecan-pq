@@ -1,0 +1,4 @@
+pyserial
+fastapi
+uvicorn
+wsproto

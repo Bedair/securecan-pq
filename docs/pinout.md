@@ -15,6 +15,9 @@ Set in CubeMX2 (`firmware/cubemx/securecan.ioc2`). To change a pin, change it th
 | PA13, PA14 | SWDIO, SWCLK | | ST-LINK debugger |
 | PB3 | SWO | | ST-LINK debugger |
 
+TIM2 has no pin. On node B it is the 200 ms fail-safe timer: 1 MHz, interrupt priority 0, above CAN (1)
+and USART (2).
+
 ## CAN bus
 
 | CN18 pin | Signal | Wiring |

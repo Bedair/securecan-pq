@@ -100,6 +100,25 @@ static void test_send(void)
     CHECK(s.tx_queued == 16 && s.tx_full == 1);
 }
 
+/* Bits counted by hand from ISO 11898-1: 30 slow ones, then 1 + 4 + data + 27 or 32 fast ones. */
+static void test_bus_time(void)
+{
+    can_frame_t f = {.id = 0x100, .len = 16};
+    can_link_stats_t s;
+
+    CHECK(can_link_frame_time(16) == 30U * 4U + 5U + 128U + 27U); /* 140 us */
+    CHECK(can_link_frame_time(64) == 30U * 4U + 5U + 512U + 32U);
+    CHECK(can_link_frame_time(20) == 30U * 4U + 5U + 160U + 32U);
+    start();
+    CHECK(can_link_send(&f));
+    can_link_isr_received(0x701, 15, f.data, 0);
+    can_link_get_stats(&s);
+    CHECK(s.bus_time == can_link_frame_time(16) + can_link_frame_time(64));
+    start();
+    can_link_get_stats(&s);
+    CHECK(s.bus_time == 0U);
+}
+
 static void test_receive(void)
 {
     uint8_t data[64];
@@ -111,9 +130,10 @@ static void test_receive(void)
     /* Many times round the ring, always in order and intact. */
     for (unsigned n = 0; n < 1000; n++) {
         memset(data, (int)(n & 0xFF), sizeof data);
-        can_link_isr_received(n & 0x7FF, 15, data);
-        can_link_isr_received(0x701, 9, data);
+        can_link_isr_received(n & 0x7FF, 15, data, n);
+        can_link_isr_received(0x701, 9, data, 0);
         CHECK(can_link_receive(&f) && f.id == (n & 0x7FF) && f.len == 64);
+        CHECK(f.received_at == n);
         CHECK(memcmp(f.data, data, 64) == 0);
         CHECK(can_link_receive(&f) && f.id == 0x701 && f.len == 12);
         CHECK(!can_link_receive(&f));
@@ -121,7 +141,7 @@ static void test_receive(void)
     /* When full, the newest frames are dropped and counted; the queued ones survive. */
     for (unsigned n = 0; n < CAN_LINK_RX_CAPACITY + 3; n++) {
         data[0] = (uint8_t)n;
-        can_link_isr_received(0x100, 1, data);
+        can_link_isr_received(0x100, 1, data, 0);
     }
     for (unsigned n = 0; n < CAN_LINK_RX_CAPACITY; n++) {
         CHECK(can_link_receive(&f) && f.data[0] == n);
@@ -170,6 +190,7 @@ int main(void)
     test_init();
     test_send();
     test_receive();
+    test_bus_time();
     test_errors();
     return 0;
 }

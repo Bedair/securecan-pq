@@ -38,5 +38,6 @@ bool attack_poll(const hs_t *hs, isotp_t *tp, uint32_t next_counter);
 
 uint32_t attack_frames_sent(void);     /* On 0x100 */
 uint32_t attack_handshakes_sent(void); /* Complete replays of HELLO, CT_B and CONFIRM_A */
+void attack_reset_counters(void);
 
 #endif

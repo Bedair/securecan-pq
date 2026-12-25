@@ -17,6 +17,30 @@ int main(void)
     CHECK(s.median == 5U && s.min == 5U && s.max == 5U);
     CHECK(metrics_summarise(big, 2).median == UINT32_MAX - 1U);
 
+    metrics_load_t load;
+    metrics_load_init(&load, 1000);
+    CHECK(metrics_load_take(&load) == 0U);
+    metrics_load_pass(&load, 5000); /* A slow window comes first */
+    for (int i = 0; i < 20; i++) {
+        metrics_load_pass(&load, 100);
+    }
+    (void)metrics_load_take(&load);
+    for (int i = 0; i < 100; i++) {
+        metrics_load_pass(&load, 100);
+    }
+    CHECK(metrics_load_take(&load) == 0U); /* All quiet */
+    for (int i = 0; i < 80; i++) {
+        metrics_load_pass(&load, 100); /* 8000 idle, then 2000 of which 100 are the pass itself */
+    }
+    metrics_load_pass(&load, 2000);
+    CHECK(metrics_load_take(&load) == 1900U);
+    for (int i = 0; i < 100; i++) {
+        metrics_load_pass(&load, 125); /* A short interrupt in every pass */
+    }
+    CHECK(metrics_load_take(&load) == 2000U);
+    metrics_load_pass(&load, 4000000000U); /* No overflow */
+    CHECK(metrics_load_take(&load) == 10000U);
+
     stack[0] = 1;
     stack[15] = 2;
     metrics_stack_paint(stack + 1, stack + 15);

@@ -138,6 +138,9 @@ uint32_t hs_session_number(const hs_t *hs);
 /* Node A: no handshake is running or waiting to be repeated. */
 bool hs_idle(const hs_t *hs);
 
+/* An attempt is under way. */
+bool hs_running(const hs_t *hs);
+
 /* Node A: HELLO, CT_B or CONFIRM_A as last sent. All of them are public. */
 const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len);
 

@@ -20,6 +20,7 @@ void telemetry_init(const char *node);
 /* Keys and strings must be plain text; characters that need escaping in JSON are replaced by '?'. */
 void telemetry_begin(const char *type);
 void telemetry_uint(const char *key, uint32_t value);
+void telemetry_hundredths(const char *key, uint32_t value); /* 123 is sent as 1.23 */
 void telemetry_str(const char *key, const char *value);
 
 /* Queues the line. A line that is too long or does not fit is dropped whole; returns false. */
