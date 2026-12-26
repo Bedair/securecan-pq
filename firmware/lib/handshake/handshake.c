@@ -156,6 +156,7 @@ static hs_result_t send_message(hs_t *hs, uint8_t type, uint32_t now_us)
         }
         if (is_a) {
             memcpy(hs->confirm_a, confirm, sizeof confirm);
+            hs->confirm_sent = now_us;
         }
     }
     hs->send_start = hs->config.cycles();
@@ -456,6 +457,13 @@ bool hs_idle(const hs_t *hs)
 bool hs_running(const hs_t *hs)
 {
     return hs->phase == HS_RUNNING;
+}
+
+bool hs_peer_switching(const hs_t *hs, uint32_t now_us)
+{
+    return hs->phase == HS_RUNNING && hs->expected == HS_MSG_CONFIRM_B &&
+           hs->to_send == HS_MSG_NONE && hs->sending != HS_MSG_CT_B &&
+           now_us - hs->confirm_sent < HS_SWITCH_US;
 }
 
 const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len)

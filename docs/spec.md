@@ -107,7 +107,7 @@ Only B can open `ct_B` and only A can open `ct_A`, and the key needs both secret
 
 **Rekeying and REQUEST**
 
-- Make before break: each node keeps its current session until a new handshake confirms. Node B switches first, so it also accepts the previous session until the first valid frame under the new one arrives. A failed or replayed handshake therefore never interrupts the link.
+- Make before break: each node keeps its current session until a new handshake confirms. Node B switches first, so it also accepts the previous session until the first valid frame under the new one arrives. A failed or replayed handshake therefore never interrupts the link. Node A sends no application frame from CONFIRM\_A until CONFIRM\_B (at most 50 ms), because a Node B that has restarted no longer has the previous key.
 - Node A cannot notice that Node B has restarted. So while Node B has no session, it sends REQUEST (type 6, 1 byte) every second, and Node A answers with a new handshake.
 - Node A answers at most one REQUEST per 2 seconds. The gap doubles on every repeat, up to 32 seconds, and is reset after 10 seconds without a REQUEST. While a handshake is running, REQUEST is ignored.
 
@@ -262,6 +262,7 @@ Correctness is proven on the PC first with published test vectors, then on the b
 - 10-minute soak in NORMAL: zero rejects, zero fail-safe triggers.
 - Each attack mode for 60 s in PROTECTED: 100 % of attack frames rejected, 0 legitimate frames rejected.
 - Power-cycle either node 20 times: a new handshake each time, no frame from an older session accepted.
+- 120 rekeys at random moments with traffic: 0 legitimate frames rejected. 100 restarts of Node B alone: none rejected except as `NO_SESSION` before the new session.
 - Cable pull: fail-safe at 200 ms (scope or timestamped telemetry).
 - Frames stop while Node B computes ML-KEM, 100 times: the fail-safe still comes at 200 ms.
 

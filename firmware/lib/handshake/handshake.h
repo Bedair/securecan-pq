@@ -34,6 +34,8 @@
 #define HS_TAG_BYTES   8U
 #define HS_RETRY_US    1000000U /* From one attempt of node A to the next; also each attempt's limit */
 
+#define HS_SWITCH_US   50000U   /* Node A: how long hs_peer_switching() may last */
+
 #define HS_REQUEST_US       1000000U  /* Node B: from one REQUEST to the next */
 #define HS_REQUEST_GAP_US   2000000U  /* Node A: least time between two answers; doubles on repeats */
 #define HS_REQUEST_MAX_US   32000000U /* ... up to this */
@@ -96,6 +98,7 @@ typedef struct { /* Private */
     uint32_t started;
     uint32_t frames_before;
     uint32_t send_start;
+    uint32_t confirm_sent; /* Node A: when CONFIRM_A was handed over */
     uint8_t hello[HS_HELLO_LEN];
     uint8_t ct_a[HS_CT_A_LEN];
     uint8_t ct_b[HS_CT_B_LEN];
@@ -140,6 +143,12 @@ bool hs_idle(const hs_t *hs);
 
 /* An attempt is under way. */
 bool hs_running(const hs_t *hs);
+
+/* Node A: CONFIRM_A is out and CONFIRM_B not here yet, so node B changes over about now. Send no
+ * application frame then: a node B that has restarted no longer has the old key, and would take the
+ * frame for a forged one. Ends after HS_SWITCH_US even without an answer: node B may have kept the old
+ * session, and that one must go on. */
+bool hs_peer_switching(const hs_t *hs, uint32_t now_us);
 
 /* Node A: HELLO, CT_B or CONFIRM_A as last sent. All of them are public. */
 const uint8_t *hs_sent_message(const hs_t *hs, uint8_t type, size_t *len);

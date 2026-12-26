@@ -135,7 +135,7 @@ details { margin-top: 6px; } summary { cursor: pointer; color: var(--ink-2); fon
 </main>
 <script>
 "use strict";
-const MHZ = 144, WINDOW_MS = 10000, KEEP = 1000, LOG_ROWS = 60;
+const MHZ = 144, WINDOW_MS = 10000, KEEP = 1000, LOG_ROWS = 60, SILENT_MS = 400;
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -147,7 +147,11 @@ let socket;
 function handle(m) {
   const now = performance.now(), node = state[m.n];
   if (!node) return;
-  if (m.t === "cli" && !m.ok) notice(`Node ${m.n} refused ${m.cmd}: ${m.state}`);
+  if (m.n === "B") {
+    if (state.heardB && now - state.heardB > SILENT_MS) state.rx.push({ at: state.heardB, silent: 1 });
+    state.heardB = now;
+  }
+  if (m.t === "cli" && !m.ok && m.cmd !== "?") notice(`Node ${m.n} refused ${m.cmd}: ${m.state}`);
   if (m.t === "mode") { node.stat = Object.assign({}, node.stat, { mode: m.mode }); return; }
   if (m.t === "hs") { if (m.state !== "CONFIRMED") node.failed = m.state; else { node.hs = m; node.failed = null; } return; }
   if (m.t === "fs" && m.n === "B") {
@@ -155,7 +159,11 @@ function handle(m) {
     if (m.on) { state.rx.push({ at: now, applied: 0, light: 1, fs: 1 }); if (m.why === "TIMEOUT") notice(`Fail-safe ${(m.gap_us / 1000).toFixed(1)} ms after the last valid frame`); }
     return;
   }
-  if (m.t !== "rx") { node[m.t] = m; return; }
+  if (m.t !== "rx") {
+    node[m.t] = m;
+    if (m.n === "B" && m.t === "stat" && m.fs) state.rx.push({ at: now, applied: 0, light: 1 });
+    return;
+  }
   const p = { at: now };
   if (m.ok) { p.commanded = m.spd; p.pedal = m.brk; state.pedal = m.brk; }
   if (m.act) { p.applied = Math.min(m.spd, 1000); p.light = m.brk; state.light = m.brk; if (!m.ok && m.brk) state.lastFalse = now; }
@@ -165,15 +173,22 @@ function handle(m) {
   state.logDirty = true;
 }
 
+/* What an offline node said last is not its state: forget it, so that the page shows "–". */
+function setOnline(online) {
+  state.online = online;
+  if (!online.A) state.A = {};
+  if (!online.B) { state.B = {}; state.verify = []; state.rate = []; state.rateMs = undefined; state.pedal = state.light = undefined; }
+}
+
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onmessage = event => {
     const data = JSON.parse(event.data);
     if (data.sent) { if (!data.sent.ok) notice(`Not sent: node ${data.sent.node} is not connected`); return; }
-    state.online = data.online;
-    data.messages.forEach(handle);
+    setOnline(data.online);
+    data.messages.filter(m => state.online[m.n]).forEach(handle);
   };
-  socket.onclose = () => { state.online = {}; notice("The dashboard server does not answer. Trying again …"); setTimeout(connect, 1000); };
+  socket.onclose = () => { setOnline({}); notice("The dashboard server does not answer. Trying again …"); setTimeout(connect, 1000); };
   socket.onopen = () => notice("");
 }
 
@@ -224,14 +239,17 @@ function renderText() {
   let hs = b.sys && a.sys ? (now < state.handshakeUntil || a.sys.hs === "HANDSHAKE" || b.sys.hs === "HANDSHAKE" ? "HANDSHAKE" : a.sys.hs === "CONFIRMED" && b.sys.hs === "CONFIRMED" ? "CONFIRMED" : "NO_SESSION") : "–";
   if (!on.A || !on.B) hs = "–";
   set($("hsState"), hs); dot("hsDot", hs === "CONFIRMED" ? "good" : hs === "HANDSHAKE" ? "warn" : hs === "–" ? "" : "bad");
-  if (a.sys) { set(hsTiles.sess, num(a.sys.sess)); set($("hsAge"), a.sys.hs === "NO_SESSION" ? "" : `last rekey ${Math.floor(a.sys.age_ms / 1000)} s ago` + (b.failed ? ` · node B refused the latest: ${b.failed}` : "")); }
-  if (a.hs) { set(hsTiles.total, (a.hs.total_us / 1000).toFixed(1)); set(hsTiles.frames, num(a.hs.frames)); set(hsTiles.tries, num(a.hs.tries)); }
-  $("hsHint").hidden = Boolean(a.hs && b.hs);
-  for (const s of steps) { if (a.hs) set(s.a, s.f(a.hs).toFixed(2)); if (b.hs) set(s.b, s.f(b.hs).toFixed(2)); }
-  if (b.sys) { set(loads.bus, b.sys.load.toFixed(2)); set(loads.cpuB, b.sys.cpu.toFixed(1)); }
-  if (a.sys) set(loads.cpuA, a.sys.cpu.toFixed(1));
+  set(hsTiles.sess, num(a.sys && a.sys.sess));
+  set($("hsAge"), !a.sys || a.sys.hs === "NO_SESSION" ? "" : `last rekey ${Math.floor(a.sys.age_ms / 1000)} s ago` + (b.failed ? ` · node B refused the latest: ${b.failed}` : ""));
+  set(hsTiles.total, a.hs ? (a.hs.total_us / 1000).toFixed(1) : "–"); set(hsTiles.frames, num(a.hs && a.hs.frames)); set(hsTiles.tries, num(a.hs && a.hs.tries));
+  $("hsHint").hidden = Boolean(!on.A || !on.B || (a.hs && b.hs));
+  for (const s of steps) { set(s.a, a.hs ? s.f(a.hs).toFixed(2) : "–"); set(s.b, b.hs ? s.f(b.hs).toFixed(2) : "–"); }
+  const bus = b.sys || a.sys; /* Both nodes see the same bus */
+  set(loads.bus, bus ? bus.load.toFixed(2) : "–");
+  set(loads.cpuA, a.sys ? a.sys.cpu.toFixed(1) : "–"); set(loads.cpuB, b.sys ? b.sys.cpu.toFixed(1) : "–");
 
-  if (b.stat) for (const k of ["acc", "bad_tag", "stale", "far", "no_sess", "acted_bad"]) set(counters[k], num(b.stat[k]));
+  for (const k of ["acc", "bad_tag", "stale", "far", "no_sess", "acted_bad"]) set(counters[k], num(b.stat && b.stat[k]));
+  if (!b.stat) set(counters.rate, "–");
   if (b.stat && b.stat.ms !== state.rateMs) {
     const total = ["acc", "bad_tag", "stale", "far", "no_sess"].reduce((x, k) => x + (b.stat[k] || 0), 0);
     if (state.rate.length && total < state.rate[state.rate.length - 1].total) state.rate = [];
@@ -242,7 +260,7 @@ function renderText() {
   }
 
   const fs = b.stat && b.stat.fs, known = on.A && on.B;
-  const pedal = fs ? a.stat && a.stat.brk : state.pedal;
+  const pedal = fs || !on.B ? a.stat && a.stat.brk : state.pedal;
   $("pedal").className = "bulb" + (on.A && pedal ? " on" : ""); set($("pedalT"), !on.A ? "–" : pedal ? "PRESSED" : "released");
   $("light").className = "bulb" + (!on.B ? "" : fs ? " blink" : state.light ? " on" : ""); set($("lightT"), !on.B ? "–" : fs ? "FAIL-SAFE" : state.light ? "ON" : "off");
   const wrong = known && !fs && now - state.lastFalse < 500;
@@ -279,6 +297,26 @@ function tip(id, x, w, text) {
   t.style.left = (x > w / 2 ? x - t.offsetWidth - 10 : x + 10) + "px";
 }
 
+/* A series as the stretches in which its node was heard; nothing is drawn in between. Speed command and
+   pedal come from node A's valid frames, the applied speed and the light from node B itself. */
+function runs(key, now) {
+  const fromA = key === "commanded" || key === "pedal", found = [];
+  let run = null;
+  const close = end => { if (run) { run.end = end; found.push(run); run = null; } };
+  for (const p of state.rx) {
+    if (p.silent) { close(fromA && run ? run.points[run.points.length - 1].at : p.at); continue; }
+    if (p[key] === undefined) continue;
+    if (run && fromA && p.at - run.points[run.points.length - 1].at > 250) close(run.points[run.points.length - 1].at);
+    if (!run) run = { points: [] };
+    run.points.push(p);
+  }
+  if (run) {
+    const last = run.points[run.points.length - 1].at;
+    close(fromA ? (now - last > 250 ? last : now) : now - state.heardB > SILENT_MS ? state.heardB : now);
+  }
+  return found;
+}
+
 function drawSpeed() {
   const { g, w, h } = canvas("speed"), now = performance.now(), L = 62, R = w - 12, T = 8, B = h - 76;
   while (state.rx.length && state.rx[0].at < now - WINDOW_MS - 500) state.rx.shift();
@@ -288,41 +326,46 @@ function drawSpeed() {
   g.save(); g.beginPath(); g.rect(L, 0, R - L, h); g.clip();
   for (const [key, color, width] of [["commanded", "--s1", 6], ["applied", "--s2", 2]]) {
     g.strokeStyle = css(color); g.lineWidth = width; g.lineJoin = "round"; g.globalAlpha = key === "commanded" ? .55 : 1; g.beginPath();
-    let last = null;
-    for (const p of state.rx) {
-      if (p[key] === undefined) continue;
-      if (last && key === "commanded" && p.at - last.at > 250) last = null;
-      if (!last) g.moveTo(x(p.at), y(p[key])); else { if (Math.abs(p[key] - last[key]) > 60) g.lineTo(x(p.at), y(last[key])); g.lineTo(x(p.at), y(p[key])); }
-      last = p;
+    for (const run of runs(key, now)) {
+      let last = null;
+      for (const p of run.points) {
+        if (!last) g.moveTo(x(p.at), y(p[key])); else { if (Math.abs(p[key] - last[key]) > 60) g.lineTo(x(p.at), y(last[key])); g.lineTo(x(p.at), y(p[key])); }
+        last = p;
+      }
+      g.lineTo(x(run.end), y(last[key]));
     }
-    if (last && key === "applied") g.lineTo(R, y(last[key]));
     g.stroke(); g.globalAlpha = 1;
   }
   /* Brake: what the driver asked for, and what the light did. */
   const strips = [["pedal", B + 14], ["light", B + 34]];
   for (const [key, top] of strips) {
-    g.fillStyle = css("--grid"); g.fillRect(L, top, R - L, 12); g.fillStyle = css("--bad");
-    let from = null;
-    for (const p of state.rx) {
-      if (p[key] === undefined) continue;
-      if (p[key] && from === null) from = p.at; else if (!p[key] && from !== null) { g.fillRect(x(from), top, Math.max(2, x(p.at) - x(from)), 12); from = null; }
+    for (const run of runs(key, now)) {
+      const left = x(run.points[0].at); g.fillStyle = css("--grid"); g.fillRect(left, top, Math.max(2, x(run.end) - left), 12);
+      g.fillStyle = css("--bad");
+      run.points.forEach((p, i) => {
+        const next = i + 1 < run.points.length ? run.points[i + 1].at : run.end;
+        if (p[key]) g.fillRect(x(p.at), top, Math.max(2, x(next) - x(p.at) + .5), 12);
+      });
     }
-    if (from !== null) g.fillRect(x(from), top, R - x(from), 12);
   }
   g.restore();
   g.fillStyle = css("--ink-2"); g.textAlign = "right"; g.fillText("Pedal", L - 8, B + 20); g.fillText("Light", L - 8, B + 40);
   g.textAlign = "center"; for (const s of [10, 8, 6, 4, 2]) g.fillText(`−${s} s`, Math.max(L + 14, R - s * 1000 / WINDOW_MS * (R - L)), h - 10); g.textAlign = "right"; g.fillText("now", R, h - 10);
   if (pointer.speed > L && pointer.speed < R) {
     const at = now - (R - pointer.speed) / (R - L) * WINDOW_MS, v = {};
-    for (const p of state.rx) { if (p.at > at) break; Object.assign(v, p); }
+    for (const key of ["commanded", "applied", "pedal", "light"]) {
+      const run = runs(key, now).find(r => r.points[0].at <= at && at <= r.end);
+      if (run) v[key] = run.points.filter(p => p.at <= at).pop()[key];
+    }
+    const word = (value, yes, no) => value === undefined ? "–" : value ? yes : no;
     g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(pointer.speed, T); g.lineTo(pointer.speed, B + 46); g.stroke();
-    tip("speed", pointer.speed, w, `Commanded ${v.commanded ?? "–"}\nApplied ${v.applied ?? "–"}\nPedal ${v.pedal ? "pressed" : "released"}, light ${v.light ? "on" : "off"}`);
+    tip("speed", pointer.speed, w, `Commanded ${v.commanded ?? "–"}\nApplied ${v.applied ?? "–"}\nPedal ${word(v.pedal, "pressed", "released")}, light ${word(v.light, "on", "off")}`);
   }
 }
 
 function drawHist() {
   const values = state.verify, { g, w, h } = canvas("hist"), L = 44, R = w - 8, T = 10, B = h - 24;
-  if (!values.length) return;
+  if (!values.length) { for (const v of Object.values(verify)) set(v, "–"); $("histTable").replaceChildren(); return; }
   const max = values.reduce((a, b) => Math.max(a, b), 0), mean = values.reduce((a, b) => a + b, 0) / values.length;
   set(verify.last, values[values.length - 1].toFixed(2)); set(verify.mean, mean.toFixed(2)); set(verify.max, max.toFixed(2));
   /* Fixed bins of 1 µs from 0 to 20, so that hardware and software can be compared. */

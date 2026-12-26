@@ -71,7 +71,8 @@ class Board(threading.Thread):
         if port is None:
             return False
         try:
-            port.write(command.encode("ascii") + b"\n")
+            # The first line end closes whatever plugging in may have left in the board's input.
+            port.write(b"\n" + command.encode("ascii") + b"\n")
         except serial.SerialException:
             return False
         return True

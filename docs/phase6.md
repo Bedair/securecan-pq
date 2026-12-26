@@ -1,8 +1,8 @@
 # Phase 6: secured link and attacks
 
-Date: 2026-12-24. Two boards. Exit check (on-target attack tests): **passed**. Pulling the real CAN
-cable and pressing the two buttons are **still to be done by hand**
-(see the end).
+Date: 2026-12-24. Two boards. Exit check (on-target attack tests): **passed**. The pedal, and
+unplugging each board, are **bench-verified**. Pulling the CAN cable and node B's button are
+**still to be done by hand** (see the end).
 
 **Demo without servo and potentiometer** (changed after the first version of this phase):
 
@@ -125,13 +125,23 @@ To repeat it (about 13 minutes):
 python tools/attack_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b COM16
 ```
 
+## Bench-verified by the owner
+
+On the boards, 2026-12-25, read from the dashboard:
+
+| Check | Result |
+| --- | --- |
+| Pedal (node A's button) | The brake light on node B follows |
+| Node B unplugged and plugged in again | Secured again through REQUEST: session 2, 1 try |
+| Node A unplugged | Node B in fail-safe after 200.0 ms |
+
+This run also showed one normal frame refused as `BAD_TAG`. It was a fault, fixed since: see `phase7.md`.
+
 ## Still to do by hand
 
 1. Run the command above with `--cable` added. When it asks, pull the CAN cable, wait a few seconds and
    plug it in again. It prints the fail-safe time and the recovery.
-2. The same with `--pedal`: hold and release node A's button when it asks. It checks that node B receives
-   the brake bit in valid frames and that node A stays in NORMAL.
-3. Press node B's button: the protection toggles.
+2. Press node B's button: the protection toggles.
 
 ## Known limits
 

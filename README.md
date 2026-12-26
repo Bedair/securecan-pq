@@ -65,7 +65,7 @@ Attack frames are injected at 10 Hz on the same CAN ID as the real traffic, whic
 
 - **Post-quantum key agreement:** mutually authenticated ML-KEM-768 handshake, 41 CAN FD frames, about 61 ms from start to a confirmed session.
 - **SecOC-style frame protection:** AES-256-CMAC (64-bit tag) on the STM32C5's hardware AES, with a 32-bit freshness counter.
-- **Make before break:** both nodes keep the current session until a new one is confirmed, so a disturbed rekey never drops the link.
+- **Make before break:** both nodes keep the current session until a new one is confirmed, so a disturbed rekey never drops the link. After a node B restart, node A holds its next frame until both confirmations are done, so no legitimate frame is rejected at the switch.
 - **Deterministic fail-safe:** node B goes to a safe state 200 ms after the last valid frame, enforced by a hardware timer interrupt, independent of the crypto.
 - **Almost free at runtime:** under 1 % CPU and under 1 % bus load at 50 frames/s.
 - **Tested hard:** official known-answer vectors on host and target, sanitizers, simulated-bus tests, fault injection, and automated attack runs on the boards.
@@ -204,7 +204,7 @@ All figures were measured on the boards at 144 MHz with the DWT cycle counter (m
 | --- | --- |
 | `REKEY` to confirmed session | **60.7 ms** median and max, 100 of 100 at the first try |
 | Program start to confirmed session | 62 ms |
-| Node B restart to secured link again | about 70 ms |
+| Node B restart to secured link again | about 70 ms, 0 legitimate frames rejected in 100 restarts |
 | ML-KEM compute / ISO-TP transfers / HKDF | about 45 ms / 13.4 ms / 0.11 ms |
 | CAN FD frames per handshake | 41 |
 

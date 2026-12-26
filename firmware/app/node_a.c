@@ -106,7 +106,7 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
         uint32_t now_us = board_micros();
         uint32_t value;
 
-        if (now_us - last_send_us >= period_us) {
+        if (now_us - last_send_us >= period_us && !hs_peer_switching(hs, now_us)) {
             /* Keeps the pace, but does not catch up after a long step of the handshake. */
             last_send_us = now_us - last_send_us < 2U * period_us ? last_send_us + period_us : now_us;
             send_speed();

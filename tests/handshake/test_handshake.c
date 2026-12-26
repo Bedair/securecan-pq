@@ -361,6 +361,51 @@ static void test_changed_messages(void)
     }
 }
 
+/* The time in which node A must send no application frame: from CONFIRM_A to CONFIRM_B. A frame it hands
+ * over at any other moment reaches node B before CONFIRM_A, or is one of the new session. */
+static void test_switching(void)
+{
+    uint32_t held = 0;
+
+    init();
+    CHECK(!hs_peer_switching(&node[A].hs, now));
+    CHECK(hs_start(&node[A].hs, now));
+    for (uint32_t t = 0; t < 100000U; t += STEP_US) {
+        uint32_t before = hs_session_number(&node[B].hs);
+        bool a_was_old = hs_session_number(&node[A].hs) == 0U;
+        bool switching;
+
+        run(STEP_US);
+        switching = hs_peer_switching(&node[A].hs, now);
+        held += switching ? 1U : 0U;
+        CHECK(!hs_peer_switching(&node[B].hs, now));
+        CHECK(!switching || node[A].hs.sent >= 2U); /* CT_B has left */
+        if (hs_session_number(&node[B].hs) == 1U && hs_session_number(&node[A].hs) == 0U) {
+            CHECK(switching); /* Node B has changed over, node A has not */
+        }
+        CHECK(before == 0U || !a_was_old || switching || hs_session_number(&node[A].hs) == 1U);
+    }
+    CHECK(held > 0U);
+    expect_confirmed(1);
+    CHECK(!hs_peer_switching(&node[A].hs, now));
+
+    /* CONFIRM_B is lost: node A must go on with the old session long before the fail-safe time. */
+    init();
+    fault.from = B;
+    fault.message = HS_MSG_CONFIRM_B;
+    fault.frame = 0;
+    fault.lose = true;
+    fault.times = 1;
+    CHECK(hs_start(&node[A].hs, now));
+    held = 0;
+    for (uint32_t t = 0; t < 500000U; t += STEP_US) {
+        run(STEP_US);
+        held += hs_peer_switching(&node[A].hs, now) ? STEP_US : 0U;
+    }
+    CHECK(hs_running(&node[A].hs) && !hs_peer_switching(&node[A].hs, now));
+    CHECK(held > HS_SWITCH_US - 2U * STEP_US && held <= HS_SWITCH_US);
+}
+
 /* Every frame of every message lost once: the next attempt succeeds. */
 static void test_lost_messages(void)
 {
@@ -726,6 +771,7 @@ int main(void)
     test_wrong_static_key();
     test_changed_messages();
     test_lost_messages();
+    test_switching();
     test_replay();
     test_unexpected_messages();
     test_interrupted();

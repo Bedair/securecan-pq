@@ -1,7 +1,8 @@
 # Phase 7: dashboard and measurements
 
 Date: 2026-12-25. Two boards. The dashboard runs against both boards, and every cell that can be measured
-without a logic analyser is filled. **Still to be done by hand:** pedal, cable and button (see the end).
+without a logic analyser is filled. Pedal and unplugging are
+**bench-verified**. **Still to be done by hand:** CAN cable and node B's button (see the end).
 
 ## Fail-safe in a timer interrupt
 
@@ -35,10 +36,40 @@ Then open <http://127.0.0.1:8000>. Close other programs that use the two COM por
   cannot be sent from the page.
 - **Local only:** the server listens on 127.0.0.1 and accepts only its own page, so another web site open in
   the browser cannot control the boards.
-- **Unplugged boards** are shown as offline and connect again by themselves. This was not tested by
-  unplugging.
+- **An offline node** shows "–" for its values, and its lines stop where it was last heard. When node A is
+  away, the applied speed goes on at 0, because node B still reports its fail-safe. An unplugged board
+  connects again by itself.
 - The handshake step times appear with the first handshake after the server has started: press REKEY.
 - Uvicorn runs with `wsproto`, because its default needs a newer `websockets` than the one installed here.
+
+## BAD_TAG after a restart of node B
+
+On the bench node B showed one `BAD_TAG` although no attack was running.
+
+- **Cause:** a legitimate frame. After a restart node B no longer has the old key, but node A goes on with
+  the old session until CONFIRM_B. A frame sent while node B checked CONFIRM_A (about 12 ms) was read just
+  after node B had changed to the new key. Make-before-break did not cover this, as there was no previous
+  session to fall back on.
+- **It was not new.** The logs of the Phase 6 and 7 attack tests show it too, but the test did not check for it.
+- **Fix:** node A holds its next frame back from CONFIRM_A until CONFIRM_B, at most 50 ms. If CONFIRM_B is
+  lost, it goes on with the old session.
+
+`tools/rekey_test.py`, 50 frames/s, NORMAL:
+
+| | Before the fix | After the fix |
+| --- | ---: | ---: |
+| Rekeys at random moments | 119 | 120 |
+| Legitimate frames refused or lost | 0 | **0** |
+| Restarts of node B alone | 30 | 100 |
+| ... with a frame refused as `BAD_TAG` | 20 | **0** |
+
+- About 3 frames per restart are still refused as `NO_SESSION`. Node A sends them before node B has any key,
+  so node B cannot check them. The counter names them correctly.
+- Logs: `captures/rekey_20261225_212223.txt` and `rekey_20261225_212651.txt` (not in git).
+- In the first run node A refused one command, because bytes were left in its serial input. The dashboard
+  now ends any such rest before each command.
+- With this firmware each attack was repeated for 10 s: 376 of 376 frames rejected, no normal frame lost.
+  The table under "Tests with the final firmware" is from before the fix, except the host tests.
 
 ## Telemetry and commands
 
@@ -86,18 +117,27 @@ python tools/attack_test.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b COM1
 python tools/measure.py --sn-a <SN> --port-a COM15 --sn-b <SN> --port-b COM16
 python tools/dashboard_test.py --seconds 600
 python tools/size_report.py
+# with the dashboard running:
+python tools/rekey_test.py --sn-a <SN> --sn-b <SN>
 ```
 
 `attack_test.py --only busy` runs the fail-safe test alone. `dashboard_test.py` also needs the `websockets`
 package.
 
+## Bench-verified by the owner
+
+2026-12-25, from the dashboard, before the BAD_TAG fix:
+
+- The brake light on node B follows the pedal.
+- Node B unplugged and plugged in again: secured again through REQUEST, session 2, 1 try.
+- Node A unplugged: node B in fail-safe after 200.0 ms.
+
 ## Still to do by hand
 
 No result is recorded for these yet:
 
-1. `attack_test.py` with `--pedal --cable`.
+1. `attack_test.py` with `--cable`.
 2. Node B's button toggles PROTECTED / UNPROTECTED; the badge on the dashboard follows.
-3. On the dashboard: hold the pedal, and pull one USB cable and plug it in again.
 
 ## Known limits
 
