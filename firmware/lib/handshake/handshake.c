@@ -7,18 +7,43 @@
 #define ROLE_A 0x41U /* 'A' */
 #define ROLE_B 0x42U /* 'B' */
 
+/* Where the parts of the messages begin */
+#define X_A_AT     (1U + HS_NONCE_A_BYTES)
+#define NONCE_B_AT (1U + MLKEM_CT_BYTES)
+#define X_B_AT     (NONCE_B_AT + HS_NONCE_B_BYTES)
+
 static const uint8_t INFO[] = {'S', 'e', 'c', 'u', 'r', 'e', 'C', 'A',
-                               'N', '-', 'P', 'Q', ' ', 'v', '1'};
+                               'N', '-', 'P', 'Q', ' ', 'v', '2'};
+
+/* Everything the session key is made of, in the order in which it enters HKDF. */
+typedef struct {
+    uint8_t ss_1[MLKEM_SS_BYTES];
+    uint8_t ss_2[MLKEM_SS_BYTES];
+    uint8_t ss_e[X25519_BYTES];
+    uint8_t ss_s[X25519_BYTES];
+} secrets_t;
+
+_Static_assert(HS_HELLO_LEN <= 62U, "HELLO must fit one CAN FD frame, after 2 bytes of ISO-TP");
+_Static_assert(HS_CT_A_LEN <= ISOTP_MAX_MESSAGE, "the longest message must fit ISO-TP's buffers");
 
 /* Forgets everything about the current attempt that is or depends on a secret. */
 static void wipe_attempt(hs_t *hs)
 {
+    secmem_zero(hs->x_own, sizeof hs->x_own);
     secmem_zero(hs->ss_1, sizeof hs->ss_1);
+    secmem_zero(hs->ss_e, sizeof hs->ss_e);
     secmem_zero(hs->transcript_hash, sizeof hs->transcript_hash);
     cmac_hw_clear(&hs->pending);
     hs->expected = HS_MSG_NONE;
     hs->to_send = HS_MSG_NONE;
     hs->sending = HS_MSG_NONE;
+}
+
+static void wipe_next_pair(hs_t *hs)
+{
+    secmem_zero(hs->x_next, sizeof hs->x_next);
+    secmem_zero(hs->x_next_public, sizeof hs->x_next_public);
+    hs->x_next_ready = false;
 }
 
 static uint32_t frame_count(const hs_t *hs)
@@ -38,6 +63,7 @@ static void begin_attempt(hs_t *hs, uint32_t now_us)
     hs->sent = 0;
     hs->started = now_us;
     hs->frames_before = frame_count(hs);
+    hs->x_next_tried = false;
     hs->phase = HS_RUNNING;
 }
 
@@ -97,24 +123,54 @@ static hs_result_t decaps(hs_t *hs, const uint8_t *ct, uint8_t ss[MLKEM_SS_BYTES
     return result;
 }
 
-/* Transcript hash and session key, from the three stored messages and both shared secrets. */
-static hs_result_t derive(hs_t *hs, const uint8_t ss_1[MLKEM_SS_BYTES],
-                          const uint8_t ss_2[MLKEM_SS_BYTES])
+/* Hands over the pair made ahead, which is then gone, or makes one now. */
+static hs_result_t ephemeral_keypair(hs_t *hs, uint8_t secret[X25519_BYTES],
+                                     uint8_t public_key[X25519_BYTES])
+{
+    uint32_t start = hs->config.cycles();
+    bool ok = true;
+
+    hs->current.prepared = hs->x_next_ready;
+    if (hs->x_next_ready) {
+        memcpy(secret, hs->x_next, X25519_BYTES);
+        memcpy(public_key, hs->x_next_public, X25519_BYTES);
+        wipe_next_pair(hs);
+    } else {
+        ok = x25519_keypair(secret, public_key);
+    }
+
+    hs->current.x25519_cycles += hs->config.cycles() - start;
+    return ok ? HS_OK : HS_ERR_TRNG;
+}
+
+static hs_result_t x25519(hs_t *hs, uint8_t shared[X25519_BYTES], const uint8_t secret[X25519_BYTES],
+                          const uint8_t peer_key[X25519_BYTES])
+{
+    uint32_t start = hs->config.cycles();
+    bool ok = x25519_shared(shared, secret, peer_key);
+
+    hs->current.x25519_cycles += hs->config.cycles() - start;
+    return ok ? HS_OK : HS_ZERO_SECRET;
+}
+
+/* Transcript hash and session key, from the three stored messages and all shared secrets. */
+static hs_result_t derive(hs_t *hs, const secrets_t *s)
 {
     const kdf_part_t transcript[] = {
         {hs->hello, sizeof hs->hello}, {hs->ct_a, sizeof hs->ct_a}, {hs->ct_b, sizeof hs->ct_b}};
-    const kdf_part_t ikm[] = {{ss_1, MLKEM_SS_BYTES}, {ss_2, MLKEM_SS_BYTES}};
+    const kdf_part_t ikm[] = {{s->ss_1, sizeof s->ss_1}, {s->ss_2, sizeof s->ss_2},
+                              {s->ss_e, sizeof s->ss_e}, {s->ss_s, sizeof s->ss_s}};
     const kdf_part_t info[] = {{INFO, sizeof INFO},
                                {hs->transcript_hash, sizeof hs->transcript_hash}};
-    uint8_t salt[2U * HS_NONCE_BYTES];
+    uint8_t salt[HS_NONCE_A_BYTES + HS_NONCE_B_BYTES];
     uint8_t key[CMAC_KEY_BYTES];
     uint32_t start = hs->config.cycles();
     bool ok;
 
-    memcpy(salt, &hs->hello[1], HS_NONCE_BYTES);
-    memcpy(salt + HS_NONCE_BYTES, &hs->ct_a[1U + MLKEM_CT_BYTES], HS_NONCE_BYTES);
+    memcpy(salt, &hs->hello[1], HS_NONCE_A_BYTES);
+    memcpy(salt + HS_NONCE_A_BYTES, &hs->ct_a[NONCE_B_AT], HS_NONCE_B_BYTES);
     ok = kdf_sha256(transcript, 3U, hs->transcript_hash) &&
-         kdf_hkdf(salt, sizeof salt, ikm, 2U, info, 2U, key, sizeof key);
+         kdf_hkdf(salt, sizeof salt, ikm, 4U, info, 2U, key, sizeof key);
     hs->current.kdf_cycles = hs->config.cycles() - start;
     ok = ok && cmac_hw_init(&hs->pending, key);
     secmem_zero(key, sizeof key);
@@ -139,6 +195,9 @@ static hs_result_t send_message(hs_t *hs, uint8_t type, uint32_t now_us)
     if (type == HS_MSG_HELLO) {
         msg = hs->hello;
         len = sizeof hs->hello;
+    } else if (type == HS_MSG_USE) {
+        msg = hs->use;
+        len = sizeof hs->use;
     } else if (type == HS_MSG_CT_A) {
         msg = hs->ct_a;
         len = sizeof hs->ct_a;
@@ -176,7 +235,11 @@ static void poll_sending(hs_t *hs, uint32_t now_us)
             fail(hs, HS_ERR_SEND, now_us);
             return;
         }
-        hs->current.send_cycles[hs->sent++] = hs->config.cycles() - hs->send_start;
+        if (hs->sending == HS_MSG_USE) {
+            hs->to_send = HS_MSG_HELLO;
+        } else {
+            hs->current.send_cycles[hs->sent++] = hs->config.cycles() - hs->send_start;
+        }
         if (hs->sending == HS_MSG_CT_B) {
             hs->to_send = HS_MSG_CONFIRM_A;
         } else if (hs->sending == HS_MSG_CONFIRM_B) {
@@ -200,24 +263,37 @@ static void poll_sending(hs_t *hs, uint32_t now_us)
 
 static hs_result_t send_hello(hs_t *hs)
 {
+    hs_result_t result;
+
     hs->hello[0] = HS_MSG_HELLO;
-    if (randombytes(&hs->hello[1], HS_NONCE_BYTES) != 0) {
+    if (randombytes(&hs->hello[1], HS_NONCE_A_BYTES) != 0) {
         return HS_ERR_TRNG;
     }
-    hs->to_send = HS_MSG_HELLO;
-    hs->expected = HS_MSG_CT_A;
-    return HS_OK;
+    result = ephemeral_keypair(hs, hs->x_own, &hs->hello[X_A_AT]);
+    if (result == HS_OK) {
+        hs->to_send = hs->announce ? HS_MSG_USE : HS_MSG_HELLO;
+        hs->expected = HS_MSG_CT_A;
+    }
+    return result;
 }
 
 static hs_result_t answer_hello(hs_t *hs)
 {
+    uint8_t x_own[X25519_BYTES];
     hs_result_t result;
 
     hs->ct_a[0] = HS_MSG_CT_A;
-    if (randombytes(&hs->ct_a[1U + MLKEM_CT_BYTES], HS_NONCE_BYTES) != 0) {
+    if (randombytes(&hs->ct_a[NONCE_B_AT], HS_NONCE_B_BYTES) != 0) {
         return HS_ERR_TRNG;
     }
-    result = encaps(hs, &hs->ct_a[1], hs->ss_1);
+    result = ephemeral_keypair(hs, x_own, &hs->ct_a[X_B_AT]);
+    if (result == HS_OK) {
+        result = x25519(hs, hs->ss_e, x_own, &hs->hello[X_A_AT]);
+    }
+    secmem_zero(x_own, sizeof x_own);
+    if (result == HS_OK) {
+        result = encaps(hs, &hs->ct_a[1], hs->ss_1);
+    }
     if (result == HS_OK) {
         hs->to_send = HS_MSG_CT_A;
         hs->expected = HS_MSG_CT_B;
@@ -227,19 +303,25 @@ static hs_result_t answer_hello(hs_t *hs)
 
 static hs_result_t answer_ct_a(hs_t *hs)
 {
-    uint8_t ss_1[MLKEM_SS_BYTES];
-    uint8_t ss_2[MLKEM_SS_BYTES] = {0};
-    hs_result_t result = decaps(hs, &hs->ct_a[1], ss_1);
+    secrets_t s;
+    hs_result_t result = x25519(hs, s.ss_e, hs->x_own, &hs->ct_a[X_B_AT]);
 
+    secmem_zero(hs->x_own, sizeof hs->x_own);
+    if (result == HS_OK) {
+        result = hs->static_result;
+    }
+    if (result == HS_OK) {
+        memcpy(s.ss_s, hs->ss_s, sizeof s.ss_s);
+        result = decaps(hs, &hs->ct_a[1], s.ss_1);
+    }
     hs->ct_b[0] = HS_MSG_CT_B;
     if (result == HS_OK) {
-        result = encaps(hs, &hs->ct_b[1], ss_2);
+        result = encaps(hs, &hs->ct_b[1], s.ss_2);
     }
     if (result == HS_OK) {
-        result = derive(hs, ss_1, ss_2);
+        result = derive(hs, &s);
     }
-    secmem_zero(ss_1, sizeof ss_1);
-    secmem_zero(ss_2, sizeof ss_2);
+    secmem_zero(&s, sizeof s);
     if (result == HS_OK) {
         hs->to_send = HS_MSG_CT_B; /* CONFIRM_A follows */
         hs->expected = HS_MSG_CONFIRM_B;
@@ -249,14 +331,21 @@ static hs_result_t answer_ct_a(hs_t *hs)
 
 static hs_result_t accept_ct_b(hs_t *hs)
 {
-    uint8_t ss_2[MLKEM_SS_BYTES];
-    hs_result_t result = decaps(hs, &hs->ct_b[1], ss_2);
+    secrets_t s;
+    hs_result_t result = decaps(hs, &hs->ct_b[1], s.ss_2);
 
     if (result == HS_OK) {
-        result = derive(hs, hs->ss_1, ss_2);
+        result = hs->static_result;
     }
-    secmem_zero(ss_2, sizeof ss_2);
+    if (result == HS_OK) {
+        memcpy(s.ss_s, hs->ss_s, sizeof s.ss_s);
+        memcpy(s.ss_1, hs->ss_1, sizeof s.ss_1);
+        memcpy(s.ss_e, hs->ss_e, sizeof s.ss_e);
+        result = derive(hs, &s);
+    }
+    secmem_zero(&s, sizeof s);
     secmem_zero(hs->ss_1, sizeof hs->ss_1);
+    secmem_zero(hs->ss_e, sizeof hs->ss_e);
     if (result == HS_OK) {
         hs->expected = HS_MSG_CONFIRM_A;
     }
@@ -394,12 +483,65 @@ static void poll_receiving(hs_t *hs, uint32_t now_us)
 
 /* --- Interface --- */
 
+static hs_result_t compute_static(uint8_t ss_s[X25519_BYTES], const uint8_t *own_x, const uint8_t *peer_x)
+{
+    secmem_zero(ss_s, X25519_BYTES);
+    if (own_x == NULL || peer_x == NULL) {
+        return HS_ERR_KEY;
+    }
+    return x25519_shared(ss_s, own_x, peer_x) ? HS_OK : HS_ZERO_SECRET;
+}
+
 void hs_init(hs_t *hs, const hs_config_t *config)
 {
     secmem_zero(hs, sizeof *hs);
     hs->config = *config;
     hs->phase = config->initiator ? HS_STOPPED : HS_WAITING;
+    hs->static_result = compute_static(hs->ss_s, config->own_x, config->peer_x);
     isotp_reset(config->tp);
+}
+
+void hs_move_keys(hs_t *hs, const hs_keys_t *keys)
+{
+    hs->config.own_dk = keys->own_dk;
+    hs->config.peer_ek = keys->peer_ek;
+    hs->config.own_x = keys->own_x;
+    hs->config.peer_x = keys->peer_x;
+}
+
+void hs_prepare_keys(hs_t *hs, const hs_keys_t *keys)
+{
+    hs->next_own_x = keys->own_x;
+    hs->next_result = compute_static(hs->next_ss_s, keys->own_x, keys->peer_x);
+}
+
+void hs_forget_prepared(hs_t *hs)
+{
+    hs->next_own_x = NULL;
+    secmem_zero(hs->next_ss_s, sizeof hs->next_ss_s);
+}
+
+void hs_set_keys(hs_t *hs, const hs_keys_t *keys, uint32_t now_us)
+{
+    if (hs->phase == HS_RUNNING) {
+        fail(hs, HS_INTERRUPTED, now_us);
+    }
+    hs_move_keys(hs, keys);
+    if (hs->next_own_x != NULL && hs->next_own_x == keys->own_x) {
+        memcpy(hs->ss_s, hs->next_ss_s, sizeof hs->ss_s);
+        hs->static_result = hs->next_result;
+    } else {
+        hs->static_result = compute_static(hs->ss_s, keys->own_x, keys->peer_x);
+    }
+}
+
+void hs_announce(hs_t *hs, const uint32_t versions[2])
+{
+    hs->announce = versions != NULL;
+    hs->use[0] = HS_MSG_USE;
+    for (uint32_t i = 0; versions != NULL && i < 8U; i++) {
+        hs->use[1U + i] = (uint8_t)(versions[i / 4U] >> (8U * (i % 4U)));
+    }
 }
 
 bool hs_start(hs_t *hs, uint32_t now_us)
@@ -417,8 +559,28 @@ bool hs_start(hs_t *hs, uint32_t now_us)
     return true;
 }
 
+void hs_forget_static(hs_t *hs)
+{
+    hs_forget_prepared(hs);
+    secmem_zero(hs->ss_s, sizeof hs->ss_s);
+    hs->static_result = HS_ERR_KEY;
+    wipe_next_pair(hs);
+}
+
+bool hs_idle_work(hs_t *hs)
+{
+    if (hs->x_next_ready || hs->x_next_tried || hs->static_result != HS_OK || hs->phase == HS_RUNNING ||
+        hs->sending != HS_MSG_NONE || hs->to_send != HS_MSG_NONE) {
+        return false;
+    }
+    hs->x_next_tried = true;
+    hs->x_next_ready = x25519_keypair(hs->x_next, hs->x_next_public);
+    return true;
+}
+
 void hs_stop(hs_t *hs)
 {
+    hs_forget_static(hs);
     wipe_attempt(hs);
     cmac_hw_clear(&hs->session);
     isotp_reset(hs->config.tp);
@@ -433,7 +595,9 @@ void hs_poll(hs_t *hs, uint32_t now_us)
     if (hs->phase == HS_RUNNING && now_us - hs->started >= HS_RETRY_US) {
         fail(hs, HS_TIMEOUT, now_us);
     }
-    if (hs->phase == HS_WAITING && hs->config.initiator && now_us - hs->started >= HS_RETRY_US) {
+    /* Not before the report was taken: after a failure, lib/rotate may choose other keys for the next try. */
+    if (hs->phase == HS_WAITING && hs->config.initiator && !hs->report_ready &&
+        now_us - hs->started >= HS_RETRY_US) {
         (void)hs_start(hs, now_us);
     }
     poll_requests(hs, now_us);
@@ -457,6 +621,11 @@ bool hs_idle(const hs_t *hs)
 bool hs_running(const hs_t *hs)
 {
     return hs->phase == HS_RUNNING;
+}
+
+bool hs_uses_link(const hs_t *hs)
+{
+    return hs->phase == HS_RUNNING || hs->sending != HS_MSG_NONE || hs->to_send != HS_MSG_NONE;
 }
 
 bool hs_peer_switching(const hs_t *hs, uint32_t now_us)
@@ -495,7 +664,8 @@ bool hs_take_report(hs_t *hs, hs_report_t *out)
 const char *hs_result_name(hs_result_t result)
 {
     static const char *const NAMES[] = {"CONFIRMED", "TIMEOUT",    "BAD_CONFIRM", "ERR_TRNG",
-                                        "ERR_KEY",   "ERR_CRYPTO", "ERR_SEND",    "INTERRUPTED"};
+                                        "ERR_KEY",   "ERR_CRYPTO", "ERR_SEND",    "INTERRUPTED",
+                                        "ZERO_SECRET"};
 
     return NAMES[result];
 }

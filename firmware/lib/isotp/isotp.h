@@ -1,4 +1,4 @@
-/* ISO-TP (ISO 15765-2) over CAN FD: messages of up to 1121 bytes in 64-byte frames.
+/* ISO-TP (ISO 15765-2) over CAN FD: messages of up to 2838 bytes in 64-byte frames.
  *
  * Normal addressing: this node sends all its frames, data and flow control, on tx_id and receives
  * all of the peer's on rx_id. One message can be sent and one received at the same time.
@@ -17,7 +17,7 @@
 
 #include "can_link.h"
 
-#define ISOTP_MAX_MESSAGE 1121U
+#define ISOTP_MAX_MESSAGE 2838U /* A key certificate (lib/rotate) */
 
 /* Time limits of the standard. */
 #define ISOTP_N_AS_US 1000000U /* Until a frame has left (also N_Ar, for flow control) */

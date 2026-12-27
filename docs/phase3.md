@@ -64,7 +64,7 @@ To repeat it:
 
 ```powershell
 wsl -e bash tests/run.sh
-python tools/crypto_test.py --sn <ST-LINK SN> --port COM15
+python tools/crypto_test.py --node A --sn <ST-LINK SN> --port COM15
 ```
 
 ## Changes to the build

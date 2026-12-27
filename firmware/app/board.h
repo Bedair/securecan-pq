@@ -20,6 +20,18 @@ bool board_button_pressed(void); /* True once per press */
 /* Standby cuts this node off the CAN bus, as if the cable were pulled. */
 void board_can_standby(bool standby);
 
+/* The independent watchdog: resets the chip if it is not refreshed for ms (up to 131 s). Once started it cannot
+ * be stopped, but started again with another time. */
+void board_watchdog_start(uint32_t ms);
+void board_watchdog_refresh(void);
+
+/* For tests: lets it reset the chip after about this time, whatever the chip is doing then. */
+void board_reset_in(uint32_t ms);
+/* What is left of that time, at least 1, or 0 if there is no such reset to come. */
+uint32_t board_reset_left(void);
+
+_Noreturn void board_restart(void);
+
 uint32_t board_millis(void);
 
 /* DWT cycle counter: one count per core clock (144 MHz), wraps after 29.8 s. */

@@ -1,8 +1,9 @@
-"""Phase 4 ISO-TP test: 1000 messages of 1121 bytes each way, then 200 each way at the same time.
+"""Phase 4 ISO-TP test: 1000 messages of 2838 bytes each way, then 200 each way at the same time.
 
     python tools/isotp_test.py --sn-a <ST-LINK SN> --port-a COM15 --sn-b <ST-LINK SN> --port-b COM16
 
-Flashes both boards, logs both serial ports and judges the output of firmware/app/isotp_main.c.
+Flashes both boards, logs both serial ports and judges the output of firmware/app/isotp_main.c. Then the boards get
+their bootloader and the firmware of the last build again.
 Needs pyserial and STM32_Programmer_CLI on PATH. Exit code 0 = passed.
 """
 import argparse
@@ -12,11 +13,12 @@ import time
 
 import serial
 
+from install import install_build
 from link_test import ROOT, flash
 
 # Per phase: messages A sends, messages B sends, flow control frames per message.
-PHASES = {1: (1000, 0, 1), 2: (0, 1000, 1), 3: (200, 200, 5)}
-DATA_FRAMES = 18
+PHASES = {1: (1000, 0, 1), 2: (0, 1000, 1), 3: (200, 200, 12)}
+DATA_FRAMES = 46
 MUST_BE_ZERO = ("err", "last", "tec", "rec", "boff", "full", "ovf", "hwlost", "drop")
 
 
@@ -89,7 +91,11 @@ def main():
             open(log_path, "w", encoding="ascii", errors="replace") as log:
         flash(args.sn_b, "isotp_b.elf")
         flash(args.sn_a, "isotp_a.elf")
-        messages = capture({"A": port_a, "B": port_b}, log, 90)
+        try:
+            messages = capture({"A": port_a, "B": port_b}, log, 90)
+        finally:
+            install_build("A", args.sn_a)
+            install_build("B", args.sn_b)
 
     problems = {name: judge(name, messages[name]) for name in ("A", "B")}
     for name, found in problems.items():

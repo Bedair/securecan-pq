@@ -20,7 +20,7 @@ import serial
 
 from link_test import ROOT, flash
 
-FRAMES = 41
+FRAMES = 42
 MHZ = 144
 # Judged from after start-up: node B's first REQUESTs find nobody on the bus to acknowledge them.
 MUST_NOT_CHANGE = ("tp_err", "trng", "err", "boff", "full", "ovf", "hwlost", "drop")
@@ -108,6 +108,7 @@ def test_rekey(a, b, count, problems):
             results[board.name].append(m)
     print(f"1. {count} handshakes with REKEY, {FRAMES} CAN FD frames each; times in ms")
     for name, r in results.items():
+        show(f"node {name} X25519", [m["x25519_cyc"] / MHZ / 1000 for m in r])
         show(f"node {name} encapsulate", [m["encaps_cyc"] / MHZ / 1000 for m in r])
         show(f"node {name} decapsulate", [m["decaps_cyc"] / MHZ / 1000 for m in r])
         show(f"node {name} transcript hash and HKDF", [m["hkdf_cyc"] / MHZ / 1000 for m in r])
@@ -119,6 +120,9 @@ def test_rekey(a, b, count, problems):
     show("HELLO to CONFIRM_B sent, node B", [m["total_us"] / 1000 for m in results["B"]])
     for board in (a, b):
         s, changed = changes(board, before[board.name])
+        made = sum(m["prepared"] for m in results[board.name])
+        print(f"  node {board.name}: ephemeral key made ahead in {made} of {count}; longest pass of the main loop "
+              f"{s['pass_us'] / 1000:.2f} ms")
         print(f"  node {board.name}: peak stack {s['stack']} bytes, bus errors at start-up {s['err']}")
         problems += changed
         if s["session"] != 1:

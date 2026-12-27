@@ -46,9 +46,9 @@ class Page:
                     return m
         return None
 
-    async def click(self, node, command, until, problems):
+    async def click(self, node, command, until, problems, seconds=3):
         await self.socket.send(json.dumps({"node": node, "cmd": command}))
-        found = await self.read(3, until)
+        found = await self.read(seconds, until)
         print(f"  {node} {command:<17} {'ok' if found else 'NO EFFECT'}")
         if not found:
             problems.append(f"{node} {command} had no effect")
@@ -82,17 +82,39 @@ async def run(seconds):
                 await page.click(node, f"CRYPTO {engine}", stat(node, "crypto", engine), problems)
         await page.click("A", "REKEY", lambda m: m["t"] == "hs" and m["n"] == "A" and m["state"] == "CONFIRMED",
                          problems)
+        for node in "BA":
+            await page.click("PC", f"ROTATE {node}", lambda m: m["n"] == "PC" and m["state"] == "DONE" and
+                             m["node"] == node, problems, 8)
+        for kind, verdict in (("FORGED", "BAD_SIGNATURE"), ("REPLAYED", "OLD_VERSION"), ("WRONG_NODE", "WRONG_NODE")):
+            await page.click("PC", f"CERT {kind}", lambda m: m["n"] == "PC" and m["state"] == "ATTACK_DONE" and
+                             m["a"] == m["b"] == verdict, problems, 8)
+        for kind, verdict in (("FORGED", "BAD_SIGNATURE"), ("ROLLBACK", "ROLLBACK"), ("WRONG_NODE", "WRONG_NODE")):
+            await page.click("PC", f"IMAGE {kind}", lambda m: m["n"] == "PC" and m["state"] == "ATTACK_DONE" and
+                             m["about"] == "firmware" and m["a"] == m["b"] == verdict, problems, 8)
+        # Nobody holds the brake pedal here: the update has to stop before the activation, and to go on waiting.
+        await page.click("PC", "UPDATE B", lambda m: m["n"] == "PC" and m["state"] == "PRESS_BRAKE", problems, 15)
+        for node in "AB":
+            if not await page.read(3, lambda m: m["n"] == node and m["t"] == "fw" and
+                                   min(m["bad_sig"], m["rollback"], m["wrong_node"]) > 0):
+                problems.append(f"node {node} does not count images")
+        for node in "AB":  # one of each is counted, or more if the buttons were used before
+            if not await page.read(3, lambda m: m["n"] == node and m["t"] == "keys" and
+                                   min(m["bad_sig"], m["old_ver"], m["wrong_node"]) > 0 and m["cert_ok"] > 1):
+                problems.append(f"node {node} does not count certificates")
         await page.click("A", "RESET_STATS", lambda m: m["n"] == "A" and m["t"] == "stat" and m["sent"] < 60,
                          problems)
         await page.click("B", "RESET_STATS", lambda m: m["n"] == "B" and m["t"] == "stat" and m["acc"] < 60,
                          problems)
         page.answers.clear()
         for bad in ({"node": "A", "cmd": "PROV ERASE"}, {"node": "B", "cmd": "REKEY"}, {"node": "A", "cmd": "CUT 9"},
-                    {"node": "A", "cmd": "MODE SPOOF\nREKEY"}, {"node": "C", "cmd": "REKEY"}, {"cmd": ["REKEY"]}, [1]):
+                    {"node": "A", "cmd": "MODE SPOOF\nREKEY"}, {"node": "C", "cmd": "REKEY"}, {"cmd": ["REKEY"]}, [1],
+                    {"node": "PC", "cmd": "ROTATE C"}, {"node": "A", "cmd": "ROTATE B 99"},
+                    {"node": "A", "cmd": "UDS BEGIN B"}, {"node": "PC", "cmd": "UPDATE C"}):
             await socket.send(json.dumps(bad))
         await page.read(1)
-        if len(page.answers) != 7 or any(a["ok"] for a in page.answers):
+        if len(page.answers) != 11 or any(a["ok"] for a in page.answers):
             problems.append(f"commands that are not allowed: {page.answers}")
+        long_hex = [m for m in page.seen if re.search(r"[0-9A-Fa-f]{16}", json.dumps(m))]
         page.seen.clear()
         await page.read(seconds)
         frames = [m["ctr"] for m in page.seen if m["n"] == "B" and m["t"] == "rx" and m["ok"]]
@@ -106,7 +128,7 @@ async def run(seconds):
         fail_safes = [m for m in page.seen if m["n"] == "B" and m["t"] == "fs" and m["on"]]
         if rejected or fail_safes:
             problems.append(f"in normal running {len(rejected)} frames rejected, {len(fail_safes)} fail-safes")
-        long_hex = [m for m in page.seen if re.search(r"[0-9A-Fa-f]{16}", json.dumps(m))]
+        long_hex += [m for m in page.seen if re.search(r"[0-9A-Fa-f]{16}", json.dumps(m))]
         if long_hex:
             problems.append(f"something like key material in the telemetry: {len(long_hex)} lines")
     return problems

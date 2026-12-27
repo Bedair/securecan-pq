@@ -1,9 +1,10 @@
 /* The PROV command: receives the keys over the CLI and stores them. tools/provision.py uses it.
  *
- *   PROV STATUS                 state of the key page
- *   PROV BEGIN <A|B>            start; must name this node
- *   PROV DATA <offset> <hex>    next bytes of own_dk || peer_ek, up to 64, in order
- *   PROV COMMIT <sha256 hex>    check all 3584 bytes against the hash, then write the page
+ *   PROV STATUS                 state of the key slots, key versions, trust anchor
+ *   PROV BEGIN <A|B> <vA> <vB>  start; must name this node. The versions of both nodes' keys; their sum
+ *                               must be higher than that of the stored ones
+ *   PROV DATA <offset> <hex>    next bytes of nvm_keys_t, up to 64, in order
+ *   PROV COMMIT <sha256 hex>    check all 3648 bytes against the hash, then write them
  *   PROV ABORT
  *
  * The bytes received are never sent back. They are cleared after COMMIT, ABORT, any error, or 5 s
@@ -19,9 +20,11 @@
 
 typedef struct {
     bool ok;
-    bool stored;       /* The key page was written: load the keys again */
+    bool stored;       /* The key slots have changed: load the keys again */
     const char *state; /* "OK", or the reason */
     uint32_t received; /* Bytes so far */
+    uint32_t versions[2]; /* After STATUS: of the stored keys, 0 if there are none */
+    bool anchor;          /* After STATUS: the trust anchor is there */
 } prov_answer_t;
 
 /* args is the text after "PROV". */

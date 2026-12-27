@@ -119,6 +119,65 @@ static void test_bus_time(void)
     CHECK(s.bus_time == 0U);
 }
 
+/* A ring for 0x100: every frame once and in the order of arrival, whichever way it took. */
+static void test_ring(void)
+{
+    static can_short_frame_t slots[8];
+    uint8_t data[64] = {0};
+    can_frame_t f;
+    can_link_stats_t s;
+    uint32_t in = 0;
+    uint32_t out = 0;
+    uint32_t pattern = 1;
+
+    CHECK(!can_link_use_ring(0x100, slots, 0) && !can_link_use_ring(0x100, slots, 6));
+    CHECK(can_link_use_ring(0x100, slots, 8));
+    start();
+    CHECK(!can_link_receive(&f) && !can_link_rx_waiting());
+    for (uint32_t round = 0; round < 5000U; round++) {
+        pattern = pattern * 1103515245U + 12345U; /* Which kind of frame, and how many to take */
+        if (in - out < 8U) {
+            uint32_t kind = (pattern >> 16) % 4U;
+            memcpy(data, &in, sizeof in);
+            data[4] = (uint8_t)(kind == 2U ? 64 : kind == 3U ? 20 : 16); /* The length sent */
+            /* 0, 1: ring. 2: another identifier. 3: this one with another length goes to the queue. */
+            can_link_isr_received(kind == 2U ? 0x700 : 0x100, kind == 3U ? 11 : kind == 2U ? 15 : 10, data,
+                                  in * 3U);
+            in++;
+            CHECK(can_link_rx_waiting());
+        }
+        for (uint32_t take = (pattern >> 20) % 3U; take > 0U && out < in; take--) {
+            CHECK(can_link_receive(&f));
+            CHECK(memcmp(f.data, &out, sizeof out) == 0 && f.received_at == out * 3U);
+            CHECK(f.len == f.data[4] && f.id == (f.len == 64 ? 0x700U : 0x100U));
+            out++;
+        }
+    }
+    while (out < in) {
+        CHECK(can_link_receive(&f) && memcmp(f.data, &out, sizeof out) == 0);
+        out++;
+    }
+    CHECK(!can_link_receive(&f) && !can_link_rx_waiting() && in > 2000U);
+    can_link_get_stats(&s);
+    CHECK(s.rx_frames == in && s.rx_overflow == 0U);
+
+    /* A full ring drops the newest and counts them, and leaves the queue to the others. */
+    for (uint8_t n = 0; n < 11U; n++) {
+        data[0] = n;
+        can_link_isr_received(0x100, 10, data, 0);
+    }
+    can_link_isr_received(0x700, 1, data, 0);
+    can_link_get_stats(&s);
+    CHECK(s.rx_overflow == 3U);
+    for (uint8_t n = 0; n < 8U; n++) {
+        CHECK(can_link_receive(&f) && f.id == 0x100 && f.data[0] == n);
+    }
+    CHECK(can_link_receive(&f) && f.id == 0x700);
+    can_link_isr_received(0x100, 10, data, 0);
+    start(); /* Starts empty again */
+    CHECK(!can_link_receive(&f));
+}
+
 static void test_receive(void)
 {
     uint8_t data[64];
@@ -190,6 +249,7 @@ int main(void)
     test_init();
     test_send();
     test_receive();
+    test_ring();
     test_bus_time();
     test_errors();
     return 0;

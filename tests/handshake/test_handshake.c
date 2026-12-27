@@ -1,4 +1,4 @@
-/* Both nodes of the handshake over a simulated CAN bus, with real ML-KEM, HKDF and CMAC. */
+/* Both nodes of the handshake over a simulated CAN bus, with real ML-KEM, X25519, HKDF and CMAC. */
 #include <string.h>
 
 #include "check.h"
@@ -18,6 +18,8 @@ static uint8_t ek[2][MLKEM_EK_BYTES];
 static uint8_t dk[2][MLKEM_DK_BYTES];
 static uint8_t other_ek[MLKEM_EK_BYTES];
 static uint8_t other_dk[MLKEM_DK_BYTES];
+static uint8_t x_secret[3][X25519_BYTES]; /* Node A, node B, somebody else */
+static uint8_t x_public[3][X25519_BYTES];
 
 typedef struct {
     hs_t hs;
@@ -42,6 +44,7 @@ static struct {
     size_t len;
 } recorded[HS_MSG_CONFIRM_B + 1U];
 static bool recording;
+static bool idle_time; /* The nodes find time for hs_idle_work() */
 
 /* Changes or loses (returns false) the given data frame of a message. */
 static struct {
@@ -77,10 +80,20 @@ static void power_up(int n)
 {
     const isotp_config_t bus[2] = {{send_a, idle_a, 0x700, 0x701, 0, 0},
                                    {send_b, idle_b, 0x701, 0x700, 0, 0}};
-    const hs_config_t config = {n == A, dk[n], ek[1 - n], &node[n].tp, cycles};
+    const hs_config_t config = {n == A, dk[n], ek[1 - n], x_secret[n], x_public[1 - n], &node[n].tp, cycles};
 
     memset(&node[n], 0, sizeof node[n]);
     isotp_init(&node[n].tp, &bus[n]);
+    hs_init(&node[n].hs, &config);
+}
+
+/* Other static X25519 keys in the key page of node n. */
+static void use_x25519_keys(int n, const uint8_t *own, const uint8_t *peer)
+{
+    hs_config_t config = node[n].hs.config;
+
+    config.own_x = own;
+    config.peer_x = peer;
     hs_init(&node[n].hs, &config);
 }
 
@@ -94,6 +107,7 @@ static void init(void)
     }
     fault.from = -1;
     recording = false;
+    idle_time = true;
     sending = -1;
     now = UINT32_MAX - 30000U; /* The clock wraps during the first handshake */
     test_only_rng_fail_once(0);
@@ -164,6 +178,9 @@ static void run(uint32_t us)
             }
             hs_poll(&node[n].hs, now);
             isotp_poll(&node[n].tp, now);
+            if (idle_time) {
+                (void)hs_idle_work(&node[n].hs);
+            }
             if (hs_take_report(&node[n].hs, &node[n].last)) {
                 node[n].results[node[n].reports++ % 8U] = node[n].last.result;
             }
@@ -190,7 +207,9 @@ static bool all_zero(const void *data, size_t len)
 static void check_wiped(int n)
 {
     const hs_t *hs = &node[n].hs;
+    CHECK(all_zero(hs->x_own, sizeof hs->x_own));
     CHECK(all_zero(hs->ss_1, sizeof hs->ss_1));
+    CHECK(all_zero(hs->ss_e, sizeof hs->ss_e));
     CHECK(all_zero(&hs->pending, sizeof hs->pending));
     CHECK(all_zero(hs->transcript_hash, sizeof hs->transcript_hash));
 }
@@ -224,7 +243,7 @@ static void test_normal(void)
     expect_confirmed(1);
     CHECK(node[A].reports == 1U && node[B].reports == 1U);
     /* Node A also counts the REQUEST that node B sent when it started. */
-    CHECK(node[A].last.frames == 42U && node[B].last.frames == 41U);
+    CHECK(node[A].last.frames == 43U && node[B].last.frames == 42U);
     for (int n = A; n <= B; n++) {
         CHECK(node[n].last.send_cycles[0] > 0U && node[n].last.send_cycles[1] > 0U);
         CHECK((node[n].last.send_cycles[2] > 0U) == (n == A));
@@ -240,7 +259,7 @@ static void test_normal(void)
     run(90000);
     expect_confirmed(1);
     CHECK(node[A].last.session == 2U && hs_session_number(&node[A].hs) == 2U && hs_idle(&node[A].hs));
-    CHECK(node[A].last.frames == 41U && node[B].last.frames == 41U);
+    CHECK(node[A].last.frames == 42U && node[B].last.frames == 42U);
     CHECK(memcmp(old_key, hs_session(&node[A].hs)->key, sizeof old_key) != 0);
 
     run(5000000); /* Then nothing more happens */
@@ -250,42 +269,57 @@ static void test_normal(void)
     CHECK(hs_session(&node[A].hs) == NULL && all_zero(&node[A].hs.session, sizeof(cmac_hw_t)));
 }
 
-/* The messages and both tags, recomputed from the specification. */
+/* The messages, the session key and both tags, recomputed from the specification. The X25519 secrets come
+ * from Monocypher's ladder too, but from the private keys of the side that did not compute them here. */
 static void test_specification(void)
 {
-    static uint8_t joined[HS_HELLO_LEN + HS_CT_A_LEN + HS_CT_B_LEN];
-    uint8_t ss[2][32];
-    uint8_t salt[64];
+    static uint8_t joined[49 + 1153 + 1089];
+    uint8_t ikm[4][32];
+    uint8_t salt[16 + 32];
     uint8_t info[15 + 32];
     uint8_t input[33];
     uint8_t key[32];
     uint8_t tag[8];
+    uint8_t x_a[32];
     cmac_sw_t cmac;
 
     init();
     recording = true;
     CHECK(hs_start(&node[A].hs, now));
+    memcpy(x_a, node[A].hs.x_own, sizeof x_a); /* The node wipes it when CT_A arrives */
+    CHECK(!all_zero(x_a, sizeof x_a));
     run(100000);
     expect_confirmed(1);
-    CHECK(recorded[1].len == 33U && recorded[2].len == 1121U && recorded[3].len == 1089U);
+    CHECK(recorded[1].len == 49U && recorded[2].len == 1153U && recorded[3].len == 1089U);
     CHECK(recorded[4].len == 9U && recorded[5].len == 9U);
 
-    CHECK(mlkem_decaps(ss[0], &recorded[2].data[1], dk[A]) == MLKEM_OK);
-    CHECK(mlkem_decaps(ss[1], &recorded[3].data[1], dk[B]) == MLKEM_OK);
-    memcpy(joined, recorded[1].data, 33);
-    memcpy(joined + 33, recorded[2].data, 1121);
-    memcpy(joined + 33 + 1121, recorded[3].data, 1089);
-    memcpy(salt, &recorded[1].data[1], 32);
-    memcpy(salt + 32, &recorded[2].data[1089], 32);
-    memcpy(info, "SecureCAN-PQ v1", 15);
+    CHECK(mlkem_decaps(ikm[0], &recorded[2].data[1], dk[A]) == MLKEM_OK);
+    CHECK(mlkem_decaps(ikm[1], &recorded[3].data[1], dk[B]) == MLKEM_OK);
+    CHECK(x25519_shared(ikm[2], x_a, &recorded[2].data[1 + 1088 + 32]));
+    CHECK(x25519_shared(ikm[3], x_secret[B], x_public[A]));
+    memcpy(joined, recorded[1].data, 49);
+    memcpy(joined + 49, recorded[2].data, 1153);
+    memcpy(joined + 49 + 1153, recorded[3].data, 1089);
+    memcpy(salt, &recorded[1].data[1], 16);
+    memcpy(salt + 16, &recorded[2].data[1 + 1088], 32);
+    memcpy(info, "SecureCAN-PQ v2", 15);
     CHECK(kdf_sha256(&(kdf_part_t){joined, sizeof joined}, 1, info + 15));
-    CHECK(kdf_hkdf(salt, 64, &(kdf_part_t){ss, 64}, 1, &(kdf_part_t){info, 47}, 1, key, 32));
+    CHECK(kdf_hkdf(salt, 48, &(kdf_part_t){ikm, 128}, 1, &(kdf_part_t){info, 47}, 1, key, 32));
     CHECK(cmac_sw_init(&cmac, key));
     memcpy(input + 1, info + 15, 32);
     input[0] = 'A';
     CHECK(cmac_sw_sign(&cmac, input, 33, tag, 8) && memcmp(tag, &recorded[4].data[1], 8) == 0);
     input[0] = 'B';
     CHECK(cmac_sw_sign(&cmac, input, 33, tag, 8) && memcmp(tag, &recorded[5].data[1], 8) == 0);
+
+    /* Each of the four secrets matters: with any one changed, the tag is another. */
+    for (size_t i = 0; i < 4U; i++) {
+        ikm[i][0] ^= 1U;
+        CHECK(kdf_hkdf(salt, 48, &(kdf_part_t){ikm, 128}, 1, &(kdf_part_t){info, 47}, 1, key, 32));
+        CHECK(cmac_sw_init(&cmac, key) && cmac_sw_sign(&cmac, input, 33, tag, 8));
+        CHECK(memcmp(tag, &recorded[5].data[1], 8) != 0);
+        ikm[i][0] ^= 1U;
+    }
 }
 
 /* Three attempts fail; both nodes stay without a session. */
@@ -316,6 +350,19 @@ static void test_wrong_static_key(void)
     init();
     node[B].hs.config.own_dk = other_dk;
     expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    /* The same for X25519: the right ML-KEM keys alone are not enough. */
+    init();
+    use_x25519_keys(A, x_secret[A], x_public[2]);
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    use_x25519_keys(B, x_secret[B], x_public[2]);
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    use_x25519_keys(A, x_secret[2], x_public[B]);
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
+    init();
+    use_x25519_keys(B, x_secret[2], x_public[A]);
+    expect_never_confirmed(HS_TIMEOUT, HS_BAD_CONFIRM);
 }
 
 /* One bit changed in transit, once. The attempt fails, the next one succeeds. */
@@ -332,8 +379,11 @@ static void test_changed_messages(void)
         {A, HS_MSG_HELLO, 0, 10, HS_TIMEOUT, HS_BAD_CONFIRM},      /* nonce_A */
         {B, HS_MSG_CT_A, 0, 3, HS_TIMEOUT, HS_BAD_CONFIRM},        /* ct_A, first byte */
         {B, HS_MSG_CT_A, 9, 20, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_A, in the middle */
-        {B, HS_MSG_CT_A, 17, 1, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_A, near the end */
-        {B, HS_MSG_CT_A, 17, 51, HS_TIMEOUT, HS_BAD_CONFIRM},      /* nonce_B, last byte */
+        {A, HS_MSG_HELLO, 0, 19, HS_TIMEOUT, HS_BAD_CONFIRM},      /* X_A, first byte */
+        {A, HS_MSG_HELLO, 0, 50, HS_TIMEOUT, HS_BAD_CONFIRM},      /* X_A, last byte */
+        {B, HS_MSG_CT_A, 17, 18, HS_TIMEOUT, HS_BAD_CONFIRM},      /* ct_A, last byte */
+        {B, HS_MSG_CT_A, 17, 19, HS_TIMEOUT, HS_BAD_CONFIRM},      /* nonce_B, first byte */
+        {B, HS_MSG_CT_A, 18, 20, HS_TIMEOUT, HS_BAD_CONFIRM},      /* X_B, last byte */
         {A, HS_MSG_CT_B, 0, 3, HS_TIMEOUT, HS_BAD_CONFIRM},        /* ct_B, first byte */
         {A, HS_MSG_CT_B, 8, 63, HS_TIMEOUT, HS_BAD_CONFIRM},       /* ct_B, in the middle */
         {A, HS_MSG_CT_B, 17, 19, HS_TIMEOUT, HS_BAD_CONFIRM},      /* ct_B, last byte */
@@ -359,6 +409,138 @@ static void test_changed_messages(void)
         CHECK(node[A].results[0] == cases[i].a);
         expect_confirmed(2);
     }
+}
+
+/* Ephemeral private keys and shared secrets are gone as soon as the session key exists, before the
+ * confirmations, and also when an attempt is given up half-way. */
+static void test_early_wipe(void)
+{
+    bool a_derived = false;
+    bool b_derived = false;
+
+    init();
+    CHECK(hs_start(&node[A].hs, now));
+    CHECK(!all_zero(node[A].hs.x_own, X25519_BYTES));
+    for (uint32_t t = 0; t < 100000U; t += STEP_US) {
+        run(STEP_US);
+        if (node[A].hs.pending.ready) {
+            a_derived = true;
+            CHECK(all_zero(node[A].hs.x_own, X25519_BYTES));
+        }
+        if (node[B].hs.pending.ready) {
+            b_derived = true;
+            CHECK(all_zero(node[B].hs.ss_1, MLKEM_SS_BYTES) && all_zero(node[B].hs.ss_e, X25519_BYTES));
+        }
+        CHECK(all_zero(node[B].hs.x_own, X25519_BYTES)); /* Node B never stores its own */
+    }
+    CHECK(a_derived && b_derived);
+    expect_confirmed(1);
+
+    init();
+    node[B].off = true;
+    CHECK(hs_start(&node[A].hs, now));
+    run(5000);
+    CHECK(!all_zero(node[A].hs.x_own, X25519_BYTES));
+    hs_stop(&node[A].hs);
+    check_wiped(A);
+}
+
+static bool nothing_prepared(const hs_t *hs)
+{
+    return !hs->x_next_ready && all_zero(hs->x_next, X25519_BYTES) &&
+           all_zero(hs->x_next_public, X25519_BYTES);
+}
+
+/* ss_s is computed once, and a key pair for each handshake ahead of it. */
+static void test_prepared(void)
+{
+    uint8_t expected[X25519_BYTES];
+    uint8_t next[2][X25519_BYTES];
+
+    init();
+    recording = true;
+    CHECK(x25519_shared(expected, x_secret[A], x_public[B]));
+    CHECK(memcmp(node[A].hs.ss_s, expected, sizeof expected) == 0);
+    CHECK(memcmp(node[B].hs.ss_s, expected, sizeof expected) == 0);
+    CHECK(!hs_idle_work(&node[A].hs) || node[A].hs.x_next_ready);
+    for (uint32_t i = 0; i < 4U; i++) {
+        run(1000);
+        for (int n = A; n <= B; n++) {
+            CHECK(node[n].hs.x_next_ready && !hs_idle_work(&node[n].hs));
+            CHECK(!all_zero(node[n].hs.x_next, X25519_BYTES));
+            memcpy(next[n], node[n].hs.x_next_public, X25519_BYTES);
+        }
+        CHECK(hs_start(&node[A].hs, now));
+        CHECK(nothing_prepared(&node[A].hs));
+        while (hs_running(&node[A].hs)) {
+            run(STEP_US);
+            /* Never while a handshake is under way */
+            CHECK(!hs_running(&node[A].hs) || nothing_prepared(&node[A].hs));
+            CHECK(!hs_running(&node[B].hs) || nothing_prepared(&node[B].hs));
+        }
+        run(1000);
+        expect_confirmed(1);
+        CHECK(node[A].last.prepared && node[B].last.prepared);
+        /* The keys sent are the prepared ones, and the next ones are new. */
+        CHECK(memcmp(&recorded[HS_MSG_HELLO].data[17], next[A], X25519_BYTES) == 0);
+        CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1121], next[B], X25519_BYTES) == 0);
+        for (int n = A; n <= B; n++) {
+            CHECK(node[n].hs.x_next_ready);
+            CHECK(memcmp(node[n].hs.x_next_public, next[n], X25519_BYTES) != 0);
+            CHECK(memcmp(node[n].hs.ss_s, expected, sizeof expected) == 0);
+        }
+    }
+
+    /* No time to prepare: the same handshake, with the key pairs made when they are needed. */
+    init();
+    idle_time = false;
+    for (uint32_t i = 0; i < 2U; i++) {
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        expect_confirmed(1);
+        CHECK(!node[A].last.prepared && !node[B].last.prepared);
+        CHECK(nothing_prepared(&node[A].hs) && nothing_prepared(&node[B].hs));
+    }
+
+    /* A failed attempt uses its key pair up as well. */
+    init();
+    run(1000);
+    node[B].off = true;
+    memcpy(next[A], node[A].hs.x_next_public, X25519_BYTES);
+    CHECK(hs_start(&node[A].hs, now));
+    CHECK(memcmp(&node[A].hs.hello[17], next[A], X25519_BYTES) == 0);
+    run(1500000);
+    CHECK(node[A].results[0] == HS_TIMEOUT && !all_zero(node[A].hs.x_own, X25519_BYTES));
+    CHECK(memcmp(&node[A].hs.hello[17], next[A], X25519_BYTES) != 0);
+
+    /* No random numbers in idle time: one try, and the next handshake makes its own key pair. */
+    init();
+    test_only_rng_set_failure(true);
+    run(1000);
+    CHECK(nothing_prepared(&node[A].hs) && nothing_prepared(&node[B].hs));
+    CHECK(!hs_idle_work(&node[A].hs));
+    test_only_rng_set_failure(false);
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    expect_confirmed(1);
+    CHECK(!node[A].last.prepared && node[A].hs.x_next_ready);
+
+    /* The key page is replaced or damaged: nothing derived from it is left, and no new session. */
+    hs_forget_static(&node[A].hs);
+    CHECK(all_zero(node[A].hs.ss_s, X25519_BYTES) && nothing_prepared(&node[A].hs));
+    CHECK(!hs_idle_work(&node[A].hs) && same_session());
+    CHECK(hs_start(&node[A].hs, now));
+    run(100000);
+    CHECK(node[A].last.result == HS_ERR_KEY && same_session());
+    check_wiped(A);
+    CHECK(node[B].hs.x_next_ready || hs_running(&node[B].hs));
+    hs_stop(&node[B].hs);
+    CHECK(all_zero(node[B].hs.ss_s, X25519_BYTES) && nothing_prepared(&node[B].hs));
+    CHECK(!hs_idle_work(&node[B].hs));
+
+    /* Without keys there is nothing to prepare. */
+    use_x25519_keys(B, NULL, NULL);
+    CHECK(!hs_idle_work(&node[B].hs) && all_zero(node[B].hs.ss_s, X25519_BYTES));
 }
 
 /* The time in which node A must send no application frame: from CONFIRM_A to CONFIRM_B. A frame it hands
@@ -414,7 +596,7 @@ static void test_lost_messages(void)
         uint8_t message;
         uint32_t frames;
     } messages[] = {{A, HS_MSG_HELLO, 1},
-                    {B, HS_MSG_CT_A, 18},
+                    {B, HS_MSG_CT_A, 19},
                     {A, HS_MSG_CT_B, 18},
                     {A, HS_MSG_CONFIRM_A, 1},
                     {B, HS_MSG_CONFIRM_B, 1}};
@@ -469,7 +651,8 @@ static void test_replay(void)
     /* Node B answers with a new nonce and a new ciphertext, so the key will be a new one. */
     CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1], &old_ct_a[1], MLKEM_CT_BYTES) != 0);
     CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1U + MLKEM_CT_BYTES], &old_ct_a[1U + MLKEM_CT_BYTES],
-                 HS_NONCE_BYTES) != 0);
+                 HS_NONCE_B_BYTES) != 0);
+    CHECK(memcmp(&recorded[HS_MSG_CT_A].data[1121], &old_ct_a[1121], X25519_BYTES) != 0); /* X_B */
     replay(HS_MSG_CT_B);
     run(50000);
     CHECK(node[B].hs.expected == HS_MSG_CONFIRM_A);
@@ -484,7 +667,7 @@ static void test_replay(void)
     /* A HELLO alone: node B forgets its shared secret after a second. */
     replay(HS_MSG_HELLO);
     run(50000);
-    CHECK(!all_zero(node[B].hs.ss_1, MLKEM_SS_BYTES));
+    CHECK(!all_zero(node[B].hs.ss_1, MLKEM_SS_BYTES) && !all_zero(node[B].hs.ss_e, X25519_BYTES));
     run(1000000);
     CHECK(node[B].last.result == HS_TIMEOUT);
     check_wiped(B);
@@ -515,10 +698,14 @@ static void test_unexpected_messages(void)
         run(50000);
         CHECK(node[B].reports == 0U && node[B].hs.phase == HS_WAITING);
     }
-    recorded[HS_MSG_HELLO].len = 32; /* Wrong length */
-    replay(HS_MSG_HELLO);
-    run(50000);
-    CHECK(node[B].reports == 0U && node[B].hs.phase == HS_WAITING);
+    /* Wrong lengths. 33 is the HELLO of protocol v1: no answer, so there is no way back to v1. */
+    static const size_t lengths[] = {33, 48, 50};
+    for (size_t i = 0; i < 3U; i++) {
+        recorded[HS_MSG_HELLO].len = lengths[i];
+        replay(HS_MSG_HELLO);
+        run(50000);
+        CHECK(node[B].reports == 0U && node[B].hs.phase == HS_WAITING);
+    }
 }
 
 /* Node A restarts in the middle: node B follows the new HELLO. */
@@ -681,7 +868,7 @@ static void test_power_up(void)
     CHECK(same_session() && node[B].last.session == 2U && node[A].last.session == 1U);
 }
 
-/* Each of the four uses of the TRNG fails once: clean end, then the next attempt succeeds. */
+/* Each of the six uses of the TRNG fails once: clean end, then the next attempt succeeds. */
 static void test_trng_failure(void)
 {
     static const struct {
@@ -689,18 +876,21 @@ static void test_trng_failure(void)
         hs_result_t b;
     } expected[] = {
         {HS_ERR_TRNG, HS_OK},     /* nonce_A: node B hears of the second attempt only */
+        {HS_ERR_TRNG, HS_OK},      /* x_A */
         {HS_TIMEOUT, HS_ERR_TRNG}, /* nonce_B */
+        {HS_TIMEOUT, HS_ERR_TRNG}, /* x_B */
         {HS_TIMEOUT, HS_ERR_TRNG}, /* ML-KEM on node B */
         {HS_ERR_TRNG, HS_INTERRUPTED}, /* ML-KEM on node A: node B waits until the next HELLO */
     };
 
-    for (unsigned call = 1; call <= 4U; call++) {
+    for (unsigned call = 1; call <= 6U; call++) {
         init();
+        idle_time = false; /* Every key pair is made when it is needed */
         test_only_rng_fail_once(call);
         CHECK(hs_start(&node[A].hs, now));
         run(500000);
         CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) == NULL);
-        if (call == 1U || call == 4U) {
+        if (call <= 2U || call == 6U) {
             check_wiped(A);
         } else {
             check_wiped(B);
@@ -716,11 +906,97 @@ static void test_trng_failure(void)
     test_only_rng_set_failure(true);
     CHECK(hs_start(&node[A].hs, now));
     run(5500000);
+    CHECK(!node[A].hs.x_next_ready && all_zero(node[A].hs.x_next, X25519_BYTES));
     CHECK(node[A].reports == 6U && node[A].last.result == HS_ERR_TRNG && node[B].reports == 0U);
     CHECK(node[A].last.frames == 0U && hs_session(&node[A].hs) == NULL);
     test_only_rng_set_failure(false);
     run(700000);
     expect_confirmed(7);
+}
+
+/* Every byte of the transcript (HELLO, CT_A, CT_B), changed on its way: the confirmation fails and
+ * neither node gets a session. */
+static void test_transcript(void)
+{
+    static const struct {
+        int from;
+        uint8_t message;
+        uint32_t len;
+    } messages[] = {{A, HS_MSG_HELLO, HS_HELLO_LEN}, {B, HS_MSG_CT_A, HS_CT_A_LEN},
+                    {A, HS_MSG_CT_B, HS_CT_B_LEN}};
+
+    for (size_t m = 0; m < 3U; m++) {
+        for (uint32_t i = 1; i < messages[m].len; i++) { /* Another type byte is another message */
+            bool single = messages[m].len <= 62U;
+
+            init();
+            fault.from = messages[m].from;
+            fault.message = messages[m].message;
+            fault.frame = single || i < 62U ? 0U : 1U + (i - 62U) / 63U;
+            fault.byte = single || i < 62U ? 2U + i : 1U + (i - 62U) % 63U;
+            fault.lose = false;
+            fault.times = 1;
+            CHECK(hs_start(&node[A].hs, now));
+            run(100000);
+            CHECK(fault.times == 0U);
+            CHECK(node[B].reports == 1U && node[B].results[0] == HS_BAD_CONFIRM);
+            CHECK(hs_session(&node[A].hs) == NULL && hs_session(&node[B].hs) == NULL);
+            check_wiped(B);
+        }
+    }
+}
+
+/* Points of low order instead of X_A, X_B or a static key: the attempt ends, nothing is left, and an
+ * honest handshake works again afterwards. The points: 0, 1, and p - 1. */
+static void test_zero_secret(void)
+{
+    static uint8_t low[3][X25519_BYTES] = {{0}, {1}, {0}};
+    static uint8_t message[HS_CT_A_LEN];
+
+    memset(low[2], 0xFF, X25519_BYTES);
+    low[2][0] = 0xECU;
+    low[2][31] = 0x7FU;
+    for (size_t i = 0; i < 3U; i++) {
+        /* X_A, sent by an attacker */
+        init();
+        message[0] = HS_MSG_HELLO;
+        memcpy(&message[1U + HS_NONCE_A_BYTES], low[i], X25519_BYTES);
+        CHECK(isotp_send(&node[A].tp, message, HS_HELLO_LEN, now));
+        run(50000);
+        CHECK(node[B].reports == 1U && node[B].results[0] == HS_ZERO_SECRET);
+        CHECK(node[B].tp.stats.frames_sent == 1U); /* Its REQUEST; no answer to the HELLO */
+        check_wiped(B);
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        CHECK(same_session());
+
+        /* X_B, from an attacker in place of node B */
+        init();
+        hs_stop(&node[B].hs);
+        CHECK(hs_start(&node[A].hs, now));
+        run(5000);
+        message[0] = HS_MSG_CT_A;
+        memcpy(&message[HS_CT_A_LEN - X25519_BYTES], low[i], X25519_BYTES);
+        CHECK(isotp_send(&node[B].tp, message, HS_CT_A_LEN, now));
+        run(30000);
+        CHECK(node[A].reports == 1U && node[A].results[0] == HS_ZERO_SECRET);
+        check_wiped(A);
+
+        /* A static key like that in the key page */
+        init();
+        use_x25519_keys(A, x_secret[A], low[i]);
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        CHECK(node[A].results[0] == HS_ZERO_SECRET && hs_session(&node[A].hs) == NULL);
+        check_wiped(A);
+        init();
+        use_x25519_keys(B, x_secret[B], low[i]);
+        CHECK(hs_start(&node[A].hs, now));
+        run(100000);
+        CHECK(node[B].results[0] == HS_ZERO_SECRET && hs_session(&node[B].hs) == NULL);
+        check_wiped(B);
+    }
+    CHECK(strcmp(hs_result_name(HS_ZERO_SECRET), "ZERO_SECRET") == 0);
 }
 
 static void test_hardware_faults(void)
@@ -766,12 +1042,19 @@ int main(void)
     CHECK(mlkem768_native_keypair(ek[A], dk[A]) == 0);
     CHECK(mlkem768_native_keypair(ek[B], dk[B]) == 0);
     CHECK(mlkem768_native_keypair(other_ek, other_dk) == 0);
+    for (size_t i = 0; i < 3U; i++) {
+        CHECK(x25519_keypair(x_secret[i], x_public[i]));
+    }
     test_normal();
     test_specification();
     test_wrong_static_key();
     test_changed_messages();
+    test_transcript();
+    test_zero_secret();
     test_lost_messages();
     test_switching();
+    test_early_wipe();
+    test_prepared();
     test_replay();
     test_unexpected_messages();
     test_interrupted();

@@ -37,6 +37,15 @@ void node_receive(const can_frame_t *frame);
 /* Returns true to ask for a rekey. */
 bool node_poll(const hs_t *hs, isotp_t *tp);
 
+/* The brake is pressed; on node B, as the last valid frame said, not longer ago than the fail-safe allows. Only then
+ * may a firmware update restart a node. */
+bool node_standstill(void);
+
+#ifdef SECURECAN_BENCH
+/* Test builds of node A only: holds the brake pedal down without a hand on the button. */
+void node_bench_brake(bool on);
+#endif
+
 /* The MODE command. False if there is no such mode. */
 bool node_set_mode(const char *name);
 

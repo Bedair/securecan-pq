@@ -1,86 +1,44 @@
-/* nvm's hardware port: the key page is page 30 of flash bank 2, at 0x0807C000. The linker script
- * ends below it. The last page is left alone; it still holds a part of ST's factory demo.
- *
- * Uses ST's low-level driver, because CubeMX2 leaves the HAL's program and erase functions out. */
-#include "mx_icache.h"
+/* nvm's hardware port: two key slots in each bank. New sets always go into the bank that the program does not run
+ * from (slots 0 and 1), so that writing them does not hold it up. Slots 2 and 3 are used after a firmware update:
+ * the current set is then in the running bank until the next key rotation. */
 #include "nvm_port.h"
-#include "stm32c5xx_ll_flash.h"
+#include "port_flash.h"
 
-#define PAGE_ADDRESS     0x0807C000U
-#define PAGE_INDEX       30U
-#define ERASE_TIMEOUT_MS 100U
-#define WRITE_TIMEOUT_MS 10U
-#define UNIT_WORDS       4U /* The flash is written 16 bytes at a time */
+/* Where Phase 9's firmware, without a bootloader, had its slots 0 and 1: its keys stay valid. */
+_Static_assert(PORT_FLASH_LAST_PAGE == PORT_FLASH_KEYS_PAGE + 1U, "two key pages");
 
-_Static_assert(PAGE_ADDRESS == FLASH_BASE + FLASH_SIZE_MAX / 2U + PAGE_INDEX * FLASH_PAGE_SIZE,
-               "address and page number must match");
-
-const void *nvm_port_page(void)
+static uint32_t bank_of(uint32_t slot)
 {
-    return (const void *)PAGE_ADDRESS;
+    return slot < 2U ? PORT_FLASH_OTHER : 0U;
 }
 
-static bool wait_done(uint32_t timeout_ms)
+static uint32_t page_of(uint32_t slot)
 {
-    uint32_t start = HAL_GetTick();
-    bool ok;
-
-    while (LL_FLASH_IsActiveFlag(FLASH, LL_FLASH_FLAG_STATUS_ALL) != 0U) {
-        if (HAL_GetTick() - start > timeout_ms) {
-            return false;
-        }
-    }
-    ok = LL_FLASH_ReadFlag(FLASH, LL_FLASH_FLAG_ERRORS_ALL) == 0U;
-    LL_FLASH_ClearFlag(FLASH, LL_FLASH_FLAG_ERRORS_ALL);
-    LL_FLASH_ClearFlag_EOP(FLASH);
-    return ok;
+    return PORT_FLASH_LAST_PAGE - slot % 2U;
 }
 
-static bool unlock(void)
+const void *nvm_port_slot(uint32_t slot)
 {
-    LL_FLASH_ClearFlag(FLASH, LL_FLASH_FLAG_ERRORS_ALL);
-    return HAL_FLASH_ITF_Unlock(HAL_FLASH) == HAL_OK && wait_done(WRITE_TIMEOUT_MS);
+    return (const void *)port_flash_address(bank_of(slot), page_of(slot));
 }
 
-/* The cache may still hold what the page contained before. */
-static bool finish(bool ok)
+const void *nvm_port_anchor(void)
 {
-    LL_FLASH_Lock(FLASH);
-    return HAL_ICACHE_Invalidate(mx_icache_gethandle()) == HAL_OK && ok;
+    return (const void *)port_flash_address(0U, PORT_FLASH_CERT_PAGE);
 }
 
-bool nvm_port_erase(void)
+bool nvm_port_damaged(const void *area, size_t len)
 {
-    bool ok = unlock();
-
-    if (ok) {
-        LL_FLASH_StartErasePage(FLASH,
-                                LL_FLASH_OB_IsBankSwapped(FLASH) == 0U ? LL_FLASH_ERASE_BANK_2
-                                                                      : LL_FLASH_ERASE_BANK_1,
-                                LL_FLASH_ERASE_USER_AREA, PAGE_INDEX);
-        ok = wait_done(ERASE_TIMEOUT_MS);
-        LL_FLASH_DisablePageErase(FLASH);
-    }
-    return finish(ok);
+    return port_flash_damaged(area, len);
 }
 
-bool nvm_port_write(const void *data, size_t len)
+bool nvm_port_erase(uint32_t slot)
 {
-    const uint32_t *from = data;
-    volatile uint32_t *to = (volatile uint32_t *)PAGE_ADDRESS;
-    bool ok = len <= FLASH_PAGE_SIZE && len % (4U * UNIT_WORDS) == 0U && unlock();
+    return port_flash_erase(bank_of(slot), page_of(slot));
+}
 
-    if (ok) {
-        LL_FLASH_EnableProgramming(FLASH);
-        for (size_t left = len / 4U; ok && left > 0U; left -= UNIT_WORDS) {
-            __disable_irq(); /* The four words must follow each other */
-            for (uint32_t i = 0; i < UNIT_WORDS; i++) {
-                *to++ = *from++;
-            }
-            __enable_irq();
-            ok = wait_done(WRITE_TIMEOUT_MS);
-        }
-        LL_FLASH_DisableProgramming(FLASH);
-    }
-    return finish(ok);
+bool nvm_port_write(uint32_t slot, uint32_t offset, const void *data, size_t len)
+{
+    return offset <= PORT_FLASH_PAGE_BYTES && len <= PORT_FLASH_PAGE_BYTES - offset &&
+           port_flash_write(port_flash_address(bank_of(slot), page_of(slot)) + offset, data, len);
 }

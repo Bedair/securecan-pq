@@ -1,6 +1,6 @@
 /* ISO-TP test between the two boards, one source for both roles. tools/isotp_test.py runs it.
  *
- *   Phase 1: 1000 messages of 1121 bytes from A to B.
+ *   Phase 1: 1000 messages of 2838 bytes from A to B.
  *   Phase 2: the same from B to A.
  *   Phase 3: 200 in both directions at once, with flow control after every 4 frames and a
  *            minimum gap of 200 us.

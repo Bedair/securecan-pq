@@ -29,6 +29,9 @@ bool telemetry_end(void);
 /* Starts sending queued output when the port is free. Call from the main loop. */
 void telemetry_poll(void);
 
+/* Characters that still fit into the queue. */
+uint32_t telemetry_free(void);
+
 uint32_t telemetry_dropped(void);
 
 /* Implemented by the target (app/port_uart.c) and by a fake in the host tests. */

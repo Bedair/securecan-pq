@@ -1,7 +1,8 @@
-/* Makes one ML-KEM-768 key pair per node:  keygen <directory>
+/* Makes the nodes' static key pairs:  keygen <directory> mlkem|x25519
  *
- * Writes node_a_dk.bin, node_a_ek.bin, node_b_dk.bin and node_b_ek.bin. Never overwrites a file and
- * never prints key bytes. Random numbers come from the operating system. */
+ * mlkem writes node_a_dk.bin, node_a_ek.bin, node_b_dk.bin and node_b_ek.bin (ML-KEM-768);
+ * x25519 writes node_a_xs.bin, node_a_xp.bin, node_b_xs.bin and node_b_xp.bin (private, public).
+ * Never overwrites a file and never prints key bytes. Random numbers come from the operating system. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
@@ -13,6 +14,7 @@
 #include "mlkem.h"
 #include "mlkem_native.h"
 #include "secmem.h"
+#include "x25519.h"
 
 int randombytes(uint8_t *buf, size_t n)
 {
@@ -48,7 +50,7 @@ static bool write_file(const char *dir, char node, const char *kind, const uint8
     return close(fd) == 0 && ok;
 }
 
-static bool make_pair(const char *dir, char node)
+static bool make_mlkem_pair(const char *dir, char node)
 {
     uint8_t ek[MLKEM_EK_BYTES];
     uint8_t dk[MLKEM_DK_BYTES];
@@ -65,11 +67,37 @@ static bool make_pair(const char *dir, char node)
     return ok;
 }
 
+static bool make_x25519_pairs(const char *dir)
+{
+    uint8_t secret[2][X25519_BYTES];
+    uint8_t public_key[2][X25519_BYTES];
+    uint8_t shared[2][X25519_BYTES];
+    /* Written only if both pairs work with each other. */
+    bool ok = x25519_keypair(secret[0], public_key[0]) && x25519_keypair(secret[1], public_key[1]) &&
+              x25519_shared(shared[0], secret[0], public_key[1]) &&
+              x25519_shared(shared[1], secret[1], public_key[0]) &&
+              secmem_equal(shared[0], shared[1], X25519_BYTES);
+
+    for (int n = 0; ok && n < 2; n++) {
+        ok = write_file(dir, (char)('a' + n), "xs", secret[n], X25519_BYTES) &&
+             write_file(dir, (char)('a' + n), "xp", public_key[n], X25519_BYTES);
+    }
+    secmem_zero(secret, sizeof secret);
+    secmem_zero(shared, sizeof shared);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 || !make_pair(argv[1], 'a') || !make_pair(argv[1], 'b')) {
-        fprintf(stderr, "keygen failed (usage: keygen <directory>)\n");
-        return 1;
+    bool ok = false;
+
+    if (argc == 3 && strcmp(argv[2], "mlkem") == 0) {
+        ok = make_mlkem_pair(argv[1], 'a') && make_mlkem_pair(argv[1], 'b');
+    } else if (argc == 3 && strcmp(argv[2], "x25519") == 0) {
+        ok = make_x25519_pairs(argv[1]);
     }
-    return 0;
+    if (!ok) {
+        fprintf(stderr, "keygen failed (usage: keygen <directory> mlkem|x25519)\n");
+    }
+    return ok ? 0 : 1;
 }

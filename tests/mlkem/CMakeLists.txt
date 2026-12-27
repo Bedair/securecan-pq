@@ -18,3 +18,14 @@ add_test(NAME mlkem_kat_hash
     -DGEN_KAT=$<TARGET_FILE:mlkem_gen_kat>
     -DMETA=${MLKEM_NATIVE_ROOT}/META.yml
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_kat_hash.cmake)
+
+# 3. The ML-KEM-768 cases of NIST ACVP and Wycheproof. tools/mlkem_test.py sends the same ones to a board.
+add_executable(test_mlkem_vectors test_mlkem_vectors.c test_only_rng.c ${FIRMWARE_DIR}/app/mlkem_check.c)
+target_link_libraries(test_mlkem_vectors PRIVATE mlkem)
+target_include_directories(test_mlkem_vectors PRIVATE ${FIRMWARE_DIR}/app ${MLKEM_NATIVE_ROOT}/mlkem
+  ${MLKEM_NATIVE_ROOT}/test)
+target_compile_definitions(test_mlkem_vectors PRIVATE MLK_CONFIG_FILE="mlkem_config.h")
+target_compile_options(test_mlkem_vectors PRIVATE -Wall -Wextra -Werror)
+add_test(NAME mlkem_acvp_wycheproof
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/mlkem_vectors.py $<TARGET_FILE:test_mlkem_vectors>)
+set_tests_properties(mlkem_acvp_wycheproof PROPERTIES TIMEOUT 120 ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)

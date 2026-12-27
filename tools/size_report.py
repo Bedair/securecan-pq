@@ -1,4 +1,4 @@
-"""Flash and RAM of the security code, from the linker maps of the last firmware build.
+"""Flash and RAM of the security code and of the bootloader, from the linker maps of the last firmware build.
 
     python tools/size_report.py [--build firmware/build]
 """
@@ -8,15 +8,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = [  # first match counts; patterns are searched in "<section> <object>"
-    ("Session keys, handshake and message buffers", r"^\.bss\.(hs|tp|receiver|key) "),
-    ("ML-KEM-768 (mlkem-native, C)", r"libmlkem\.a"),
+    ("Session keys, handshake and message buffers", r"^\.bss\.(hs|tp|receiver|key|rot) "),
+    ("ML-KEM-768 (mlkem-native)", r"libmlkem\.a"),
+    ("X25519 (Monocypher and wrapper)", r"libx25519\.a"),
     ("HKDF and SHA-256 glue", r"lib/kdf/"),
     ("AES-256-CMAC, hardware", r"lib/cmac_hw/"),
     ("AES-256-CMAC, software (benchmark only)", r"lib/cmac_sw/"),
     ("Handshake", r"lib/handshake/"),
     ("Secured frames and freshness", r"lib/(secoc|freshness)/"),
     ("TRNG", r"lib/trng/"),
-    ("Key storage and provisioning", r"lib/nvm/|app/port_nvm"),
+    ("LMS check", r"lib/lms/"),
+    ("Key rotation", r"lib/rotate/"),
+    ("Firmware update", r"^\.bss\.upd |lib/(update|image)/|app/port_image"),
+    ("Flash driver, for keys and update", r"app/port_flash"),
+    ("Key storage and provisioning", r"lib/nvm/|app/port_nvm|lib/cli/parse"),
     ("Hardware port: AES, HASH, RNG", r"app/port_crypto"),
     ("ST drivers for AES, HASH, RNG", r"hal_(aes|hash|rng)\.c|mx_(aes|hash|rng)\.c"),
     ("ISO-TP (transport, needed for the handshake)", r"lib/isotp/"),
@@ -63,8 +68,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--build", type=Path, default=ROOT / "firmware" / "build")
     build = parser.parse_args().build
-    for node in "ab":
-        report(build / f"securecan_{node}.map")
+    for name in ("securecan_a", "securecan_b", "boot_b"):
+        report(build / f"{name}.map")
 
 
 if __name__ == "__main__":

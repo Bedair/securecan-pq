@@ -8,3 +8,7 @@ CMakeLists.txt text eol=lf
 
 # Pinned third-party code is stored byte for byte: no line-ending conversion.
 firmware/third_party/** -text
+
+# Test vectors are checked against their SHA-256.
+tests/vectors/wycheproof/** -text
+tests/vectors/acvp/** -text

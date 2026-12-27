@@ -2,7 +2,7 @@
 
     python tools/attack_test.py --sn-a <ST-LINK SN> --port-a COM15 --sn-b <ST-LINK SN> --port-b COM16
 
-  1. Every attack with node B PROTECTED, then with node B UNPROTECTED, 60 s each (--seconds).
+  1. NORMAL and every attack with node B PROTECTED, then with node B UNPROTECTED, 60 s each (--seconds).
   2. Node B restarts alone, node A restarts alone.
   3. Each node is cut off the bus (its CAN transceiver goes to standby) and comes back.
   4. The frames stop while node B is busy with ML-KEM: the fail-safe must still come after 200 ms.
@@ -20,7 +20,7 @@ import time
 from handshake_test import Board, changes, confirmed, diag
 from link_test import ROOT, flash
 
-ATTACKS = ("SPOOF", "REPLAY", "TAMPER", "HS_REPLAY")
+ATTACKS = ("NORMAL", "SPOOF", "REPLAY", "TAMPER", "HS_REPLAY")
 REASON = {"SPOOF": "bad_tag", "REPLAY": "stale", "TAMPER": "bad_tag", "HS_REPLAY": "bad_tag"}
 # The boards report their counters every 250 ms, each at its own moment. Node A sends up to 13 frames
 # in that time, so the two totals can differ by that much. The freshness counters are judged exactly.
@@ -75,7 +75,7 @@ def run_attack(a, b, attack, protection, seconds, problems):
     after = counters((a, b))
 
     delta_a = {k: after["A"][k] - before["A"][k] for k in ("sent", "atk", "atk_hs")}
-    delta_b = {k: after["B"][k] - before["B"][k] for k in REASONS + ("acc", "acted_bad", "fs_count")}
+    delta_b = {k: after["B"][k] - before["B"][k] for k in REASONS + ("acc", "acted_bad", "fs_count", "lost")}
     rejected = sum(delta_b[k] for k in REASONS)
     rx = [m for m in seen["B"] + tail["B"] if m["t"] == "rx"]
     accepted = [m for m in rx if m["ok"] == 1]
@@ -98,14 +98,15 @@ def run_attack(a, b, attack, protection, seconds, problems):
         if not ok:
             problems.append(f"{where}: {text}")
 
-    least = seconds * 10 * (10 / 13 if attack == "HS_REPLAY" else 1) * 0.85
+    least = 0 if attack == "NORMAL" else seconds * 10 * (10 / 13 if attack == "HS_REPLAY" else 1) * 0.85
     check(delta_a["atk"] >= least, f"only {delta_a['atk']} attack frames")
     check(rejected == delta_a["atk"], f"{rejected} of {delta_a['atk']} attack frames rejected")
-    check(delta_b[REASON[attack]] == rejected, f"unexpected reasons {delta_b}")
+    check(rejected == (delta_b[REASON[attack]] if attack in REASON else 0), f"unexpected reasons {delta_b}")
     check(accepted_attacks == 0, f"{accepted_attacks} attack frames accepted")
     check(abs(delta_a["sent"] - delta_b["acc"]) <= SNAPSHOT_FRAMES,
           f"{delta_a['sent']} legitimate frames sent, {delta_b['acc']} accepted")
     check(gaps == 0, f"{gaps} gaps in the accepted counters")
+    check(delta_b["lost"] == 0, f"node B misses {delta_b['lost']} frames")
     check(delta_b["fs_count"] == 0, "fail-safe triggered")
     check(acted == (0 if protection == "PROTECTED" else delta_a["atk"]), f"{acted} attack frames acted on")
     check(phantom == braking, f"{phantom} times false braking instead of {braking}")
@@ -180,7 +181,7 @@ def test_busy(a, b, trials, problems):
         a.clear()
         b.clear()
         a.send("HOLD 450")
-        time.sleep(random.uniform(0.125, 0.2))
+        time.sleep(random.uniform(0.065, 0.2))
         a.send("REKEY")
         on = b.wait("fs", 1, lambda m: m["on"] == 1)
         off = b.wait("fs", 1, lambda m: m["on"] == 0)

@@ -133,6 +133,11 @@ void telemetry_poll(void)
     telemetry_port_write(&buffer[tail & BUFFER_MASK], in_flight);
 }
 
+uint32_t telemetry_free(void)
+{
+    return TELEMETRY_BUFFER - (head - tail);
+}
+
 uint32_t telemetry_dropped(void)
 {
     return dropped;
