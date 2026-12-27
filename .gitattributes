@@ -12,3 +12,6 @@ firmware/third_party/** -text
 # Test vectors are checked against their SHA-256.
 tests/vectors/wycheproof/** -text
 tests/vectors/acvp/** -text
+
+# The same for the third-party code of the PC tools.
+tools/third_party/** -text

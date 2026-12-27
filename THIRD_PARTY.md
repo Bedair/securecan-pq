@@ -15,4 +15,19 @@ vector files against stored SHA-256 sums. This is a record of what the sources s
 More on what was taken and how to check it: `firmware/third_party/README.md`, `tools/third_party/README.md` and
 `tests/vectors/README.md`.
 
-The code that STM32CubeMX2 generates (`firmware/cubemx/`) is not listed here. ST's files carry their own licence notices.
+## Compatible with this project's MIT licence?
+
+**Yes, every entry.** All of these licences are permissive: the code may be distributed beside MIT code. Each component stays under
+its own licence; the MIT licence in `LICENSE` covers only this project's own files.
+
+| Component | Taken under | What it asks for | Done by |
+| --- | --- | --- | --- |
+| mlkem-native | MIT, of the three offered | Keep the copyright and licence text | `LICENSE` and file headers kept |
+| XKCP file | CC0-1.0 | Nothing | – |
+| Monocypher | CC0-1.0 or BSD-2-Clause | Nothing, or keep the notice | `LICENCE.md` kept |
+| pyhsslms | BSD-3-Clause | Keep the notice; no advertising with the author's name | `LICENSE.txt` kept |
+| NIST ACVP vectors | NIST licence | Keep the whole notice, name NIST as the source | `NIST_README.md` kept, NIST named in `README.md` |
+| Wycheproof vectors | Apache-2.0 | Keep the licence text, mark changes | `LICENSE` kept, files unchanged |
+| ST's generated code, `firmware/cubemx/` | BSD-3-Clause (HAL, drivers, system calls); Apache-2.0 (CMSIS) | Keep the notices | ST's licence files kept |
+
+Whoever distributes a firmware **binary** has to pass on the notices of the parts in it as well.

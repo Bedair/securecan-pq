@@ -448,3 +448,19 @@ Frames lost with a rekey every 0.5 s, by the rate asked for:
 | Activation to confirmed session, node B / node A, median (ms) | 251.67 / 257.79 |
 | Random ML-KEM runs on node B, XKCP against portable | 0 of 5000 differ |
 | ACVP and Wycheproof cases for ML-KEM-768, both builds, on each board | 656 of 656 |
+
+| More figures from the logs of the XKCP build, used in `README.md` | Log | Result |
+| --- | --- | ---: |
+| CPU load at 50 frames/s, node A / node B, software CMAC, mean (%) | `measure_20261227_150107` | 0.34 / 0.76 |
+| Handshake, both nodes together: X25519 / ML-KEM / five messages / HKDF and hash (ms) | `handshake_20261227_150358` | 20.6 / 33.0 / 14.0 / 0.24 |
+| Node B restarted alone, 3 times: secured again after (ms) | `attack_20261227_150433` | 112 |
+| Attack frames acted on, UNPROTECTED | `attack_20261227_150433` | 2260 of 2260 |
+| ... SPOOF and TAMPER frames that switched the brake light on, UNPROTECTED | `attack_20261227_150433` | 1200 of 1200 |
+| Legitimate frames lost, PROTECTED / UNPROTECTED | `attack_20261227_150433` | 0 of 15125 / 0 of 15126 |
+| Replayed handshakes refused, PROTECTED / UNPROTECTED | `attack_20261227_150433` | 46 of 46 / 46 of 46 |
+| Fail-safe trials in which node B was computing | `attack_20261227_150433` | 20 of 100 |
+| New static keys on the chip, both kinds, median (ms) | `rotate_20261227_153319` | 18.64 |
+| SHA-256 of a whole image, 82720 bytes, median (ms) | `update_updates_20261227_152759` | 3.10 |
+| Checks passed by `crypto_test.py` on node A | `crypto_A_20261227_145405` | 4120 |
+| Security code, node A / node B, flash (bytes) | Linker map | 55431 / 55698 |
+| Security code, node A / node B, static RAM (bytes) | Linker map | 28027 / 28379 |
