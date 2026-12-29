@@ -7,6 +7,7 @@
 #define STEP_US  10U
 #define FRAME_US 350U
 #define FULL     ISOTP_MAX_MESSAGE
+#define FRAMES   (1U + FULL / 63U) /* First frame: 62 bytes, then up to 63 each */
 
 enum { A, B };
 
@@ -152,7 +153,7 @@ static void test_all_lengths(void)
     init(0, 0);
     for (size_t len = 1; len <= FULL; len++) {
         start(len % 2U == 0U ? A : B, len, (uint8_t)len);
-        run(20000);
+        run(45000);
         expect_success(len % 2U == 0U ? A : B, len);
     }
     CHECK(stats(A).rx_errors == 0U && stats(B).rx_errors == 0U);
@@ -160,17 +161,17 @@ static void test_all_lengths(void)
     CHECK(!isotp_send(&node[A].tp, message[A], 0, now));
 }
 
-/* docs/spec.md: a full message is 18 frames, the first with 62 bytes. */
+/* docs/spec.md: a full message is 19 frames, the first with 62 bytes. */
 static void test_full_transfer(void)
 {
     init(0, 0);
     start(A, FULL, 1);
     CHECK(!isotp_send(&node[A].tp, message[A], 1, now)); /* One at a time */
-    run(20000);
+    run(45000);
     expect_success(A, FULL);
-    CHECK(node[A].data_frames == 18U && node[B].flow_frames == 1U);
-    CHECK(stats(A).frames_sent == 18U && stats(A).frames_received == 1U);
-    CHECK(stats(B).frames_sent == 1U && stats(B).frames_received == 18U);
+    CHECK(node[A].data_frames == FRAMES && node[B].flow_frames == 1U);
+    CHECK(stats(A).frames_sent == FRAMES && stats(A).frames_received == 1U);
+    CHECK(stats(B).frames_sent == 1U && stats(B).frames_received == FRAMES);
 }
 
 /* The bytes on the bus, from ISO 15765-2. */
@@ -190,14 +191,14 @@ static void test_frame_format(void)
     expect_success(A, 20);
     start(A, FULL, 1);
     isotp_poll(&node[A].tp, now);
-    CHECK(node[A].queued.len == 64U && node[A].queued.data[0] == 0x14U);
-    CHECK(node[A].queued.data[1] == 0x61U); /* 0x461 = 1121 */
+    CHECK(node[A].queued.len == 64U && node[A].queued.data[0] == 0x1BU);
+    CHECK(node[A].queued.data[1] == 0x16U); /* 0xB16 = 2838 */
     run(400);
     CHECK(node[B].queued.len == 8U && node[B].queued.data[0] == 0x30U);
     CHECK(node[B].queued.data[1] == 8U && node[B].queued.data[2] == 0xF3U);
     run(400);
     CHECK(node[A].queued.data[0] == 0x21U);
-    run(30000);
+    run(60000);
     expect_success(A, FULL);
 }
 
@@ -205,21 +206,21 @@ static void test_block_size_and_gap(void)
 {
     init(4, 0);
     start(A, FULL, 2);
-    run(30000);
+    run(60000);
     expect_success(A, FULL);
-    CHECK(node[B].flow_frames == 5U); /* 17 consecutive frames in blocks of 4 */
+    CHECK(node[B].flow_frames == (FRAMES - 1U + 3U) / 4U); /* Consecutive frames in blocks of 4 */
 
     init(0, 5); /* 5 ms */
     start(A, FULL, 3);
-    run(60000);
-    CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY); /* 16 gaps take 80 ms */
-    run(60000);
+    run((FRAMES - 3U) * 5000U); /* One gap less than there are */
+    CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY);
+    run(40000);
     expect_success(A, FULL);
     CHECK(least_gap >= 5000U && least_gap < 5100U);
 
     init(0, 0xF2); /* 200 us */
     start(A, FULL, 4);
-    run(20000);
+    run(40000);
     expect_success(A, FULL);
     CHECK(least_gap >= 200U && least_gap < 300U);
 
@@ -236,7 +237,7 @@ static void test_both_directions(void)
         init(block_size, 0);
         start(A, FULL, 5);
         start(B, FULL, 6);
-        run(40000);
+        run(90000);
         expect_success(A, FULL);
         expect_success(B, FULL);
         CHECK(stats(A).rx_errors == 0U && stats(B).rx_errors == 0U);
@@ -256,7 +257,7 @@ static bool lose(int from, can_frame_t *frame)
 
 static void test_lost_frames(void)
 {
-    for (target = 1; target <= 18U; target++) {
+    for (target = 1; target <= FRAMES; target++) {
         init(0, 0);
         disturb = lose;
         start(A, FULL, 7);
@@ -268,7 +269,7 @@ static void test_lost_frames(void)
         } else {
             CHECK(isotp_tx_status(&node[A].tp) == ISOTP_DONE); /* A cannot know */
             CHECK(stats(B).rx_errors == 1U);
-            CHECK(stats(B).rx_status == (target == 18U ? ISOTP_TIMEOUT_CR : ISOTP_WRONG_SN));
+            CHECK(stats(B).rx_status == (target == FRAMES ? ISOTP_TIMEOUT_CR : ISOTP_WRONG_SN));
         }
         expect_recovered();
     }
@@ -320,11 +321,11 @@ static void test_wrong_order_and_length(void)
     } cases[] = {{swap, ISOTP_WRONG_SN}, {duplicate, ISOTP_WRONG_SN}, {shorten, ISOTP_WRONG_LENGTH}};
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        for (target = 2; target <= 17U; target++) {
+        for (target = 2; target < FRAMES; target++) {
             init(0, 0);
             disturb = cases[i].how;
             start(A, FULL, 9);
-            run(20000);
+            run(45000);
             CHECK(!arrived(A, FULL));
             CHECK(stats(B).rx_errors == 1U && stats(B).rx_status == cases[i].reason);
             expect_recovered();
@@ -354,7 +355,7 @@ static void test_flow_faults(void)
     start(A, FULL, 10);
     run(990000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY && stats(B).rx_errors == 0U);
-    run(20000);
+    run(45000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_TIMEOUT_BS);
     CHECK(stats(B).rx_status == ISOTP_TIMEOUT_CR);
     expect_recovered();
@@ -372,19 +373,19 @@ static void test_wait(void)
     /* B has not taken the first message when the second starts: A waits, then goes on. */
     init(0, 0);
     start(A, FULL, 12);
-    run(20000);
+    run(45000);
     CHECK(arrived(A, FULL));
     start(A, FULL, 13);
     run(1500000); /* Longer than N_Bs: the repeated requests keep the transfer alive */
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY);
     CHECK(node[B].flow_frames == 1U + 8U);
     isotp_release(&node[B].tp, now);
-    run(20000);
+    run(45000);
     expect_success(A, FULL);
 
     /* B never takes it: both sides give up. */
     start(A, FULL, 14);
-    run(20000);
+    run(45000);
     start(A, FULL, 15);
     run(3200000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_TIMEOUT_BS);
@@ -415,14 +416,14 @@ static void test_dead_bus(void)
     start(A, FULL, 17);
     run(990000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY);
-    run(20000);
+    run(45000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_TIMEOUT_A);
     /* The next attempt gets its own full time limit, though the old frame is still stuck. */
     start(A, FULL, 18);
     run(990000);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_BUSY);
     node[A].detached = false; /* The old first frame leaves, then the new message */
-    run(30000);
+    run(60000);
     expect_success(A, FULL);
     CHECK(stats(B).rx_status == ISOTP_INTERRUPTED);
     expect_recovered();
@@ -476,7 +477,7 @@ static void test_foreign_and_malformed(void)
     };
     static const can_frame_t foreign = {.id = 0x701, .len = 8, .data = {0x01, 1}};
     static const can_frame_t too_long[] = {
-        {.id = 0x700, .len = 64, .data = {0x14, 0x62}},          /* 1122 bytes */
+        {.id = 0x700, .len = 64, .data = {0x1B, 0x17}},          /* 2839 bytes */
         {.id = 0x700, .len = 64, .data = {0x1F, 0xFF}},          /* 4095 */
         {.id = 0x700, .len = 64, .data = {0x10, 0x00, 0, 1}},    /* Long format */
     };
@@ -520,7 +521,7 @@ static void test_interrupted_and_reset(void)
     isotp_abort_send(&node[A].tp);
     CHECK(isotp_tx_status(&node[A].tp) == ISOTP_IDLE);
     start(A, FULL, 23);
-    run(20000);
+    run(45000);
     expect_success(A, FULL);
     CHECK(stats(B).rx_errors == 1U && stats(B).rx_status == ISOTP_INTERRUPTED);
 

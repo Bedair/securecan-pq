@@ -28,5 +28,9 @@ check_result_t check_hkdf(void);    /* RFC 5869 A.1 to A.3 */
 check_result_t check_cmac_hw(void); /* NIST SP 800-38B examples, wrong tags, refused arguments */
 check_result_t check_cmac_sw(void); /* The same checks */
 check_result_t check_cmac_match(void); /* cmac_hw equals cmac_sw for 0 to 64 bytes, any alignment */
+check_result_t check_x25519(void);     /* RFC 7748, own key pairs, all-zero outputs */
+
+/* RFC 7748, section 5.2: X25519 applied so many times to its own output. */
+bool check_x25519_iterated(uint32_t iterations, const char *expected);
 
 #endif

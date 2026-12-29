@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "mlkem_native.h"
+#include "secmem.h"
 
 _Static_assert(MLKEM_EK_BYTES == MLKEM768_PUBLICKEYBYTES, "encapsulation key size");
 _Static_assert(MLKEM_DK_BYTES == MLKEM768_SECRETKEYBYTES, "decapsulation key size");
@@ -30,17 +31,35 @@ static mlkem_status_t map_status(int rc)
  * turns that into "always zero", so a caller can never go on with a stale secret.
  */
 
+mlkem_status_t mlkem_keypair(uint8_t ek[MLKEM_EK_BYTES], uint8_t dk[MLKEM_DK_BYTES])
+{
+  mlkem_status_t status = map_status(mlkem768_native_keypair(ek, dk));
+
+  if (status != MLKEM_OK)
+  {
+    secmem_zero(ek, MLKEM_EK_BYTES);
+    secmem_zero(dk, MLKEM_DK_BYTES);
+  }
+  return status;
+}
+
 mlkem_status_t mlkem_encaps(uint8_t ct[MLKEM_CT_BYTES], uint8_t ss[MLKEM_SS_BYTES],
                             const uint8_t ek[MLKEM_EK_BYTES])
 {
+  mlkem_status_t status;
+
   memset(ct, 0, MLKEM_CT_BYTES);
   memset(ss, 0, MLKEM_SS_BYTES);
-  return map_status(mlkem768_native_enc(ct, ss, ek));
+  status = map_status(mlkem768_native_enc(ct, ss, ek));
+  return status;
 }
 
 mlkem_status_t mlkem_decaps(uint8_t ss[MLKEM_SS_BYTES], const uint8_t ct[MLKEM_CT_BYTES],
                             const uint8_t dk[MLKEM_DK_BYTES])
 {
+  mlkem_status_t status;
+
   memset(ss, 0, MLKEM_SS_BYTES);
-  return map_status(mlkem768_native_dec(ss, ct, dk));
+  status = map_status(mlkem768_native_dec(ss, ct, dk));
+  return status;
 }

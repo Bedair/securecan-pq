@@ -22,6 +22,14 @@ typedef struct {
     uint32_t received_at; /* Received frames: the time the port took in the interrupt */
 } can_frame_t;
 
+/* One slot of a ring for the short, frequent frames of one identifier. */
+#define CAN_LINK_SHORT_DATA 16U
+typedef struct {
+    uint32_t received_at;
+    uint32_t order; /* Private */
+    uint8_t data[CAN_LINK_SHORT_DATA];
+} can_short_frame_t;
+
 /* Counters since can_link_init(). */
 typedef struct {
     uint32_t tx_queued;   /* Frames accepted for transmission */
@@ -51,6 +59,12 @@ enum { /* Codes from the FDCAN protocol status register */
 /* Starts the link. Only the identifiers in rx_ids are received. */
 bool can_link_init(can_link_mode_t mode, const uint32_t *rx_ids, size_t rx_id_count);
 
+/* Gives the 16-byte frames with this identifier a ring of their own, so that many of them can wait while
+ * the main loop computes, and cannot push other frames out of the queue. Call it before can_link_init().
+ * capacity is a power of two; slots must stay valid. can_link_receive() still returns all frames in the
+ * order in which they arrived. */
+bool can_link_use_ring(uint32_t id, can_short_frame_t *slots, uint32_t capacity);
+
 /* Queues a CAN FD frame with bit-rate switching. False if the frame is invalid or the FIFO is full. */
 bool can_link_send(const can_frame_t *frame);
 
@@ -64,6 +78,9 @@ bool can_link_tx_idle(void);
 
 /* Takes the oldest received frame. False if there is none. */
 bool can_link_receive(can_frame_t *frame);
+
+/* True if can_link_receive() would find a frame. */
+bool can_link_rx_waiting(void);
 
 /* Reads the error state and recovers from bus-off. Call from the main loop, at least every 10 ms. */
 void can_link_poll(void);

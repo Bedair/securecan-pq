@@ -91,6 +91,10 @@ details { margin-top: 6px; } summary { cursor: pointer; color: var(--ink-2); fon
       <div class="group"><span class="sub">CMAC on both nodes</span><div class="row" id="crypto"></div></div>
       <div class="group"><span class="sub">Session and counters</span><div class="row">
         <button id="rekey">REKEY</button><button id="reset">Reset counters</button></div></div>
+      <div class="group"><span class="sub">New static keys, signed with LMS</span><div class="row" id="rotate"></div></div>
+      <div class="group"><span class="sub">Send a wrong certificate</span><div class="row" id="certs"></div></div>
+      <div class="group"><span class="sub">Firmware update, signed with LMS</span><div class="row" id="update"></div></div>
+      <div class="group"><span class="sub">Send a wrong image</span><div class="row" id="images"></div></div>
     </div>
     <div class="notice" id="notice" role="status"></div>
   </section>
@@ -120,6 +124,16 @@ details { margin-top: 6px; } summary { cursor: pointer; color: var(--ink-2); fon
     <details><summary>Show as table</summary><table id="histTable"></table></details>
   </section>
 
+  <section class="card w12">
+    <div class="head"><h2>Key rotation</h2><span class="sub" id="rotState" role="status"></span></div>
+    <table><thead><tr><th></th><th class="num">Version of A's keys</th><th class="num">Version of B's keys</th><th class="num">Key sets in flash</th><th class="num">Certificates accepted</th><th class="num">Bad signature</th><th class="num">Old version</th><th class="num">Wrong node</th><th class="num">Other reason</th></tr></thead><tbody id="keyRows"></tbody></table>
+  </section>
+
+  <section class="card w12">
+    <div class="head"><h2>Firmware</h2><span class="sub" id="fwState" role="status"></span></div>
+    <table><thead><tr><th></th><th class="num">Version</th><th>State</th><th class="num">Security version</th><th class="num">Lowest accepted</th><th class="num">Flash bank</th><th class="num">Download</th><th class="num">Images accepted</th><th class="num">Bad signature</th><th class="num">Rollback</th><th class="num">Wrong node</th><th class="num">Other reason</th></tr></thead><tbody id="fwRows"></tbody></table>
+  </section>
+
   <section class="card w7">
     <div class="head"><h2>Frame log, newest first</h2><span class="sub">shaded: rejected, but acted on</span></div>
     <div class="log"><table><thead><tr><th>Verdict</th><th class="num">ID</th><th class="num">Counter</th><th class="num">Speed</th><th>Brake</th><th>Acted on</th><th class="num">Verify µs</th></tr></thead><tbody id="log"></tbody></table></div>
@@ -145,6 +159,7 @@ let socket;
 
 /* --- Data --- */
 function handle(m) {
+  if (m.n === "PC") { (m.about === "firmware" ? update : rotation)(m); return; }
   const now = performance.now(), node = state[m.n];
   if (!node) return;
   if (m.n === "B") {
@@ -173,6 +188,32 @@ function handle(m) {
   state.logDirty = true;
 }
 
+/* What the PC, as the signer, is doing. */
+function rotation(m) {
+  const who = m.node ? `node ${m.node}, version ${m.version}` : "", kind = { FORGED: "Forged certificate", REPLAYED: "Replayed certificate", WRONG_NODE: "Certificate for another node" }[m.kind];
+  const text = {
+    STARTED: `New keys for ${who}: the node makes them …`, SIGNING: `New keys for ${who}: signing the public keys …`,
+    CHECKING: `New keys for ${who}: both nodes check the certificate, then make a new session …`,
+    DONE: `✓ New keys for ${who}, in use on both nodes after ${m.total_ms} ms`,
+    ATTACK: `${kind}: sent …`, ATTACK_DONE: m.a === "OK" || m.b === "OK" ? `⚠ ${kind} accepted` : `✓ ${kind} rejected: node A ${m.a}, node B ${m.b}`,
+    STOPPED: `✕ ${m.why}. The keys in use stay the same.`,
+  }[m.state];
+  set($("rotState"), text || "");
+}
+
+function update(m) {
+  const who = `Node ${m.node}, version ${m.version}`, kind = { FORGED: "Forged image", ROLLBACK: "Old image", WRONG_NODE: "Image for the other node" }[m.kind];
+  const text = {
+    SIGNING: `Node ${m.node}: signing the image …`, STARTED: `${who}: the node checks the signature …`,
+    SENDING: `${who}: block ${m.done} of ${m.blocks}`, COMPLETE: `${who}: complete and checked`,
+    PRESS_BRAKE: `${who}: ready. Hold the brake pedal (button of node A) to activate it …`,
+    ACTIVATED: `${who}: activated, the node restarts …`, DONE: `✓ ${who} runs, confirmed ${m.ms} ms after its activation`,
+    ATTACK: `${kind}: sent …`, ATTACK_DONE: m.a === "ACCEPTED" || m.b === "ACCEPTED" ? `⚠ ${kind} accepted` : `✓ ${kind} rejected: node A ${m.a}, node B ${m.b}`,
+    STOPPED: `✕ ${m.why}. The running firmware stays the same.`,
+  }[m.state];
+  set($("fwState"), text || "");
+}
+
 /* What an offline node said last is not its state: forget it, so that the page shows "–". */
 function setOnline(online) {
   state.online = online;
@@ -184,9 +225,9 @@ function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onmessage = event => {
     const data = JSON.parse(event.data);
-    if (data.sent) { if (!data.sent.ok) notice(`Not sent: node ${data.sent.node} is not connected`); return; }
+    if (data.sent) { if (!data.sent.ok) notice(data.sent.node === "PC" ? "Not sent: a rotation, an update or an attack is under way" : `Not sent: node ${data.sent.node} is not connected`); return; }
     setOnline(data.online);
-    data.messages.filter(m => state.online[m.n]).forEach(handle);
+    data.messages.filter(m => m.n === "PC" || state.online[m.n]).forEach(handle);
   };
   socket.onclose = () => { setOnline({}); notice("The dashboard server does not answer. Trying again …"); setTimeout(connect, 1000); };
   socket.onopen = () => notice("");
@@ -206,6 +247,11 @@ function choice(parent, options, click) {
 choice("attacks", ["NORMAL", "SPOOF", "REPLAY", "TAMPER", "HS_REPLAY"].map(m => [m, m]), v => send("A", "MODE " + v));
 choice("protect", [["PROTECTED", "PROTECTED"], ["UNPROTECTED", "UNPROTECTED"]], v => send("B", "MODE " + v));
 choice("crypto", [["HW", "Hardware"], ["SW", "Software"]], v => { send("A", "CRYPTO " + v); send("B", "CRYPTO " + v); state.verify = []; });
+choice("rotate", [["A", "ROTATE A"], ["B", "ROTATE B"]], v => send("PC", "ROTATE " + v));
+choice("certs", [["FORGED", "Forged"], ["REPLAYED", "Replayed"], ["WRONG_NODE", "Wrong node"]], v => send("PC", "CERT " + v));
+choice("update", [["A", "UPDATE A"], ["B", "UPDATE B"]], v => send("PC", "UPDATE " + v));
+choice("images", [["FORGED", "Forged"], ["ROLLBACK", "Rollback"], ["WRONG_NODE", "Wrong node"]], v => send("PC", "IMAGE " + v));
+for (const id of ["rotate", "certs", "update", "images"]) for (const b of $(id).children) b.removeAttribute("aria-pressed");
 $("rekey").onclick = () => { send("A", "REKEY"); state.handshakeUntil = performance.now() + 400; };
 $("reset").onclick = () => { send("A", "RESET_STATS"); send("B", "RESET_STATS"); state.verify = []; };
 function press(parent, value) { for (const b of $(parent).children) b.setAttribute("aria-pressed", String(b.dataset.value === value)); }
@@ -220,9 +266,17 @@ const counters = tiles("counters", [["acc", "accepted"], ["bad_tag", "BAD_TAG"],
 const verify = tiles("verify", [["last", "last"], ["mean", "mean"], ["max", "max"]]);
 const hsTiles = tiles("hsTiles", [["sess", "session"], ["total", "ms in total"], ["frames", "CAN FD frames"], ["tries", "tries"]]);
 const loads = tiles("loads", [["bus", "bus, %"], ["cpuA", "processor A, %"], ["cpuB", "processor B, %"]]);
-const steps = [["Encapsulate", h => h.encaps_cyc / MHZ / 1000], ["Decapsulate", h => h.decaps_cyc / MHZ / 1000], ["Transcript hash and HKDF", h => h.hkdf_cyc / MHZ / 1000], ["Sending on the bus", h => h.bus_us / 1000]].map(([name, f]) => {
+const steps = [["X25519", h => h.x25519_cyc / MHZ / 1000], ["Encapsulate", h => h.encaps_cyc / MHZ / 1000], ["Decapsulate", h => h.decaps_cyc / MHZ / 1000], ["Transcript hash and HKDF", h => h.hkdf_cyc / MHZ / 1000], ["Sending on the bus", h => h.bus_us / 1000]].map(([name, f]) => {
   const tr = el("tr"), a = el("td", "–", "num"), b = el("td", "–", "num"); tr.append(el("td", name), a, b); $("hsSteps").append(tr); return { f, a, b };
 });
+const keyRows = Object.fromEntries(["A", "B"].map(n => {
+  const tr = el("tr"), cells = Object.fromEntries(["va", "vb", "sets", "cert_ok", "bad_sig", "old_ver", "wrong_node", "cert_other"].map(k => [k, el("td", "–", "num")]));
+  tr.append(el("td", "Stored by node " + n), ...Object.values(cells)); $("keyRows").append(tr); return [n, cells];
+}));
+const fwRows = Object.fromEntries(["A", "B"].map(n => {
+  const tr = el("tr"), cells = Object.fromEntries(["ver", "state", "sec", "least", "bank", "got", "img_ok", "bad_sig", "rollback", "wrong_node", "img_other"].map(k => [k, el("td", "–", k === "state" ? "" : "num")]));
+  tr.append(el("td", "Node " + n), ...Object.values(cells)); $("fwRows").append(tr); return [n, cells];
+}));
 const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 const num = v => v === undefined ? "–" : Number(v).toLocaleString("en-US");
 const dot = (id, cls) => { $(id).className = "dot " + cls; };
@@ -257,6 +311,13 @@ function renderText() {
     state.rateMs = b.stat.ms;
     const f = state.rate[0], l = state.rate[state.rate.length - 1];
     if (l.ms > f.ms) set(counters.rate, ((l.total - f.total) * 1000 / (l.ms - f.ms)).toFixed(0));
+  }
+
+  for (const n of ["A", "B"]) for (const [k, cell] of Object.entries(keyRows[n])) set(cell, num(state[n].keys && state[n].keys[k]));
+
+  for (const n of ["A", "B"]) {
+    const f = state[n].fw;
+    for (const [k, cell] of Object.entries(fwRows[n])) set(cell, !f ? "–" : k === "state" ? (f.conf ? "confirmed" : "on trial") : k === "got" ? (f.size ? Math.floor(100 * f.got / f.size) + " %" : "–") : num(f[k]));
   }
 
   const fs = b.stat && b.stat.fs, known = on.A && on.B;

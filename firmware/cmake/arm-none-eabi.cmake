@@ -34,5 +34,6 @@ set(CMAKE_C_COMPILER ${ARM_GCC})
 set(CMAKE_ASM_COMPILER ${ARM_GCC})
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
-set(CMAKE_C_FLAGS_INIT
-  "-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections")
+set(core_flags "-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard")
+set(CMAKE_C_FLAGS_INIT "${core_flags} -ffunction-sections -fdata-sections")
+set(CMAKE_ASM_FLAGS_INIT "${core_flags}")

@@ -3,7 +3,8 @@
 Date: 2026-12-24. Two boards. Exit check (100 handshakes in a row confirm): **passed**, all at the
 first try.
 
-Times and stack are in `measurements.md`.
+Times and stack are in `measurements.md`. **This is protocol v1.** Since Phase 8 the handshake, the key page and the
+provisioning are those of v2: see `phase8.md`.
 
 ## Provisioning
 

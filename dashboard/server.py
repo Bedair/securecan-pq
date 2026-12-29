@@ -3,11 +3,15 @@
     python dashboard/server.py [--port-a COM15] [--port-b COM16] [--http 8000]
 
 Then open http://127.0.0.1:8000. It is reachable from this PC only. The boards send no key material, and
-the page can send only the commands listed in COMMANDS.
+the page can send only the commands listed in COMMANDS. For key rotations and firmware updates this program is also
+the signer: it uses the LMS keys in keys/lms_cert and keys/lms_firmware. The page never gets them. UPDATE sends the
+firmware of the last build, firmware/build/securecan_a.bin or securecan_b.bin.
 """
 import argparse
 import asyncio
 import json
+import queue
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -19,14 +23,22 @@ import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+from lms_signer import SignerError  # noqa: E402
+from rotate import RotationError, Rotator  # noqa: E402
+from update import UpdateError, Updater, read_image  # noqa: E402
+
 BAUD = 921600
 BATCH_S = 0.05  # the page gets what arrived in this time as one message
-KEPT = ("stat", "sys", "mode", "hs", "fs")  # the latest of each is sent to a page that opens later
+KEPT = ("stat", "sys", "mode", "hs", "fs", "keys", "rot", "fw", "upd")  # the latest of each is sent to a page that opens later
 COMMANDS = {
     "A": {"MODE NORMAL", "MODE SPOOF", "MODE REPLAY", "MODE TAMPER", "MODE HS_REPLAY", "REKEY",
           "CRYPTO HW", "CRYPTO SW", "RESET_STATS"},
     "B": {"MODE PROTECTED", "MODE UNPROTECTED", "CRYPTO HW", "CRYPTO SW", "RESET_STATS"},
 }
+PC_COMMANDS = {"ROTATE A", "ROTATE B", "CERT FORGED", "CERT REPLAYED", "CERT WRONG_NODE",
+               "UPDATE A", "UPDATE B", "IMAGE FORGED", "IMAGE ROLLBACK", "IMAGE WRONG_NODE"}
+NOT_SHOWN = ("pub", "cert", "uds", "udsin")  # lines on the way between the nodes and the signer
 PAGE = Path(__file__).resolve().parent / "static" / "index.html"
 
 
@@ -89,6 +101,24 @@ def parse(raw):
     return message if ok else None
 
 
+class SignerLink:
+    """What tools/rotate.py and tools/update.py need of the boards, while the dashboard holds their ports."""
+
+    def __init__(self, hub):
+        self.hub = hub
+        self.messages = queue.SimpleQueue()
+
+    def send(self, node, command):
+        if not self.hub.send(node, command):
+            raise RotationError(f"node {node} is not connected")
+
+    def read(self):
+        found = []
+        while not self.messages.empty():
+            found.append(self.messages.get())
+        return found
+
+
 class Hub:
     """Collects the messages of both boards and passes them on to every open page."""
 
@@ -97,10 +127,15 @@ class Hub:
         self.batch = []
         self.latest = {}
         self.pages = set()
+        self.signing = None  # the SignerLink in use
         self.boards = [Board(name, self.received) for name in port_names]
 
     def received(self, message):
         with self.lock:
+            if self.signing is not None:
+                self.signing.messages.put(message)
+            if message["t"] in NOT_SHOWN:
+                return
             self.batch.append(message)
             if message["t"] in KEPT:
                 self.latest[(message["n"], message["t"])] = message
@@ -134,12 +169,55 @@ class Hub:
         finally:
             self.pages.discard(page)
 
+    def send(self, node, command):
+        board = next((b for b in self.boards if b.node == node), None)
+        return board is not None and board.send(command)
+
     def command(self, request):
         node = request.get("node") if isinstance(request, dict) else None
-        command = request.get("cmd") if node in COMMANDS else None
-        board = next((b for b in self.boards if b.node == node), None)
-        ok = command in COMMANDS.get(node, ()) and board is not None and board.send(command)
+        command = request.get("cmd") if node == "PC" or node in COMMANDS else None
+        if node == "PC":
+            ok = command in PC_COMMANDS and self.start_signing(command)
+        else:
+            ok = command in COMMANDS.get(node, ()) and self.send(node, command)
         return {"node": node, "cmd": command, "ok": ok}
+
+    def tell(self, state, **details):
+        """Progress of the PC's own work, for the page."""
+        self.received({"n": "PC", "t": "pc", "state": state, **details})
+
+    def start_signing(self, command):
+        with self.lock:
+            if self.signing is not None:
+                return False
+            self.signing = SignerLink(self)
+        threading.Thread(target=self.run_signing, args=(command,), daemon=True).start()
+        return True
+
+    def run_signing(self, command):
+        action, what = command.split()
+        about = "firmware" if action in ("UPDATE", "IMAGE") else "keys"
+
+        def tell(state, **details):
+            self.tell(state, about=about, **details)
+
+        try:
+            if action == "ROTATE":
+                Rotator(self.signing, tell).rotate(what)
+            elif action == "CERT":
+                Rotator(self.signing, tell).attack(what)
+            elif action == "UPDATE":
+                Updater(self.signing, tell).update(what, read_image(f"securecan_{what.lower()}.bin"))
+            else:
+                Updater(self.signing, tell).attack(what)
+        except (RotationError, UpdateError, SignerError) as error:
+            tell("STOPPED", why=str(error))
+        except Exception as error:  # the page must not wait for ever
+            tell("STOPPED", why=f"{type(error).__name__} in the dashboard")
+            raise
+        finally:
+            with self.lock:
+                self.signing = None
 
 
 def make_app(hub, http_port):

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "nvm.h"
+#include "parse.h"
 #include "secmem.h"
 
 static nvm_record_t record; /* Being received; secret */
@@ -27,48 +28,25 @@ static prov_answer_t answer(bool ok, const char *state)
     return a;
 }
 
-/* If *text starts with word followed by a space or the end, moves behind both. */
-static bool take_word(const char **text, const char *word)
+static prov_answer_t begin(char node, const char *text)
 {
-    size_t len = strlen(word);
+    const char name[2] = {node, '\0'};
+    nvm_sets_t sets;
 
-    if (strncmp(*text, word, len) != 0 || ((*text)[len] != ' ' && (*text)[len] != '\0')) {
-        return false;
+    stop();
+    if (!parse_word(&text, name)) {
+        return answer(false, "WRONG_NODE");
     }
-    *text += len;
-    if (**text == ' ') {
-        (*text)++;
+    if (!parse_uint(&text, UINT32_MAX, &record.versions[0]) ||
+        !parse_uint(&text, UINT32_MAX, &record.versions[1]) || *text != '\0') {
+        return answer(false, "BAD_VERSION");
     }
-    return true;
-}
-
-static int hex_digit(char c)
-{
-    if (c >= '0' && c <= '9') {
-        return c - '0';
+    /* Otherwise the old set would win at the next start. */
+    if (nvm_load(node, &sets) == NVM_OK && nvm_age(&record) <= nvm_age(sets.best)) {
+        return answer(false, "OLD_VERSION");
     }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    return -1;
-}
-
-/* Decodes text up to its end. Returns the number of bytes; 0 if malformed or more than max. */
-static size_t decode_hex(const char *text, uint8_t *out, size_t max)
-{
-    size_t n = 0;
-
-    while (*text != '\0') {
-        int high = hex_digit(text[0]);
-        int low = high < 0 ? -1 : hex_digit(text[1]);
-
-        if (low < 0 || n == max) {
-            return 0;
-        }
-        out[n++] = (uint8_t)((high << 4) | low);
-        text += 2;
-    }
-    return n;
+    active = true;
+    return answer(true, "OK");
 }
 
 static prov_answer_t data(const char *text)
@@ -76,16 +54,12 @@ static prov_answer_t data(const char *text)
     uint8_t *keys = (uint8_t *)&record.keys;
     uint32_t left = (uint32_t)sizeof record.keys - received;
     uint32_t offset = 0;
-    size_t digits = 0;
     size_t n;
 
-    for (; *text >= '0' && *text <= '9' && digits < 5U; text++, digits++) {
-        offset = offset * 10U + (uint32_t)(*text - '0');
-    }
-    if (digits == 0U || *text != ' ' || offset != received) {
+    if (!parse_uint(&text, sizeof record.keys, &offset) || offset != received) {
         return answer(false, "BAD_OFFSET");
     }
-    n = decode_hex(text + 1, keys + received, left < PROV_MAX_CHUNK ? left : PROV_MAX_CHUNK);
+    n = parse_hex(text, keys + received, left < PROV_MAX_CHUNK ? left : PROV_MAX_CHUNK);
     if (n == 0U) {
         return answer(false, "BAD_DATA");
     }
@@ -100,17 +74,28 @@ static prov_answer_t commit(char node, const char *text)
     uint8_t actual[KDF_HASH_BYTES];
     prov_answer_t a;
     nvm_status_t status;
+    nvm_sets_t sets;
+    nvm_writer_t writer;
+    const nvm_record_t *stored;
 
     if (received != sizeof record.keys) {
         return answer(false, "INCOMPLETE");
     }
-    if (decode_hex(text, expected, sizeof expected) != sizeof expected ||
+    if (parse_hex(text, expected, sizeof expected) != sizeof expected ||
         !kdf_sha256(&part, 1U, actual) || !secmem_equal(actual, expected, sizeof actual)) {
         return answer(false, "BAD_HASH");
     }
-    status = nvm_store(node, &record);
+    /* PROV replaces everything: the new set stays alone. */
+    (void)nvm_load(node, &sets);
+    nvm_write_begin(&writer, node, &record, sets.best);
+    do {
+        status = nvm_write_step(&writer, &stored);
+    } while (status == NVM_BUSY);
+    while (status == NVM_OK && nvm_load(node, &sets) == NVM_OK && sets.other != NULL) {
+        status = nvm_erase(sets.other) ? NVM_OK : NVM_FAILED;
+    }
     a = answer(status == NVM_OK, nvm_status_name(status));
-    a.stored = true; /* Even after a failure: the old keys are gone */
+    a.stored = true; /* Even after a failure: something in the flash has changed */
     stop();
     return a;
 }
@@ -118,32 +103,31 @@ static prov_answer_t commit(char node, const char *text)
 prov_answer_t prov_command(char node, const char *args, uint32_t now_ms)
 {
     last_ms = now_ms;
-    if (take_word(&args, "STATUS")) {
-        const nvm_keys_t *keys;
-        prov_answer_t a = {.state = nvm_status_name(nvm_load(node, &keys)), .received = received};
+    if (parse_word(&args, "STATUS")) {
+        nvm_sets_t sets;
+        nvm_status_t status = nvm_load(node, &sets);
+        prov_answer_t a = {.ok = status == NVM_OK, .state = nvm_status_name(status), .received = received};
 
-        a.ok = keys != NULL;
+        if (sets.best != NULL) {
+            memcpy(a.versions, sets.best->versions, sizeof a.versions);
+        }
+        a.anchor = nvm_load_anchor() != NULL;
         return a;
     }
-    if (take_word(&args, "BEGIN")) {
-        stop();
-        if (args[0] != node || args[1] != '\0') {
-            return answer(false, "WRONG_NODE");
-        }
-        active = true;
-        return answer(true, "OK");
+    if (parse_word(&args, "BEGIN")) {
+        return begin(node, args);
     }
-    if (take_word(&args, "ABORT")) {
+    if (parse_word(&args, "ABORT")) {
         stop();
         return answer(true, "OK");
     }
     if (!active) {
         return answer(false, "NOT_STARTED");
     }
-    if (take_word(&args, "DATA")) {
+    if (parse_word(&args, "DATA")) {
         return data(args);
     }
-    if (take_word(&args, "COMMIT")) {
+    if (parse_word(&args, "COMMIT")) {
         return commit(node, args);
     }
     return answer(false, "UNKNOWN");

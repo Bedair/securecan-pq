@@ -2,6 +2,8 @@
  * All polled: one operation takes microseconds. */
 #include "port_crypto.h"
 
+#include <string.h>
+
 #include "cmac_hw_port.h"
 #include "kdf_port.h"
 #include "mx_aes.h"
@@ -86,6 +88,51 @@ bool hash_port_hmac(const uint8_t *key, size_t key_len, const kdf_part_t *parts,
            hash_feed(HAL_HASH_HMAC_Update, parts, count) &&
            HAL_HASH_HMAC_Finish(hash, mac, KDF_HASH_BYTES, &len, TIMEOUT_MS) == HAL_OK &&
            len == KDF_HASH_BYTES;
+}
+
+/* The same block without the HAL, which takes far longer to prepare a hash than the block to compute it. For
+ * the thousands of 55-byte hashes of an LMS signature. Leaves its input in the block: not for secrets. */
+bool port_crypto_sha256_public(const kdf_part_t *parts, size_t count, uint8_t digest[KDF_HASH_BYTES])
+{
+    uint32_t words[16];
+    uint32_t used = 0;
+    uint32_t start = DWT->CYCCNT;
+
+    HASH->CR = HASH_CR_ALGO_1 | HASH_CR_ALGO_0 | HASH_CR_DATATYPE_1 | HASH_CR_INIT; /* SHA-256, bytes */
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *from = parts[i].data;
+        size_t left = parts[i].len;
+
+        while (left > 0U) {
+            size_t n = sizeof words - used < left ? sizeof words - used : left;
+
+            memcpy((uint8_t *)words + used, from, n);
+            used += (uint32_t)n;
+            from += n;
+            left -= n;
+            if (used == sizeof words) {
+                for (uint32_t w = 0; w < 16U; w++) {
+                    HASH->DIN = words[w]; /* The bus waits while the block is busy */
+                }
+                used = 0;
+            }
+        }
+    }
+    for (uint32_t w = 0; w < (used + 3U) / 4U; w++) {
+        HASH->DIN = words[w];
+    }
+    HASH->STR = (used % 4U) * 8U; /* Valid bits in the last word */
+    HASH->STR |= HASH_STR_DCAL;   /* The block adds the padding */
+    while ((HASH->SR & HASH_SR_DCIS) == 0U) {
+        if (DWT->CYCCNT - start > 10U * SystemCoreClock / 1000U) {
+            return false;
+        }
+    }
+    for (uint32_t w = 0; w < 8U; w++) {
+        words[w] = __REV(HASH->HR[w]);
+    }
+    memcpy(digest, words, KDF_HASH_BYTES);
+    return true;
 }
 
 void hash_port_clear(void)

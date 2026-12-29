@@ -27,6 +27,9 @@ static uint32_t sign_cycles;
 static uint32_t frames_sent;
 static uint16_t speed;
 static bool brake;
+#ifdef SECURECAN_BENCH
+static bool bench_brake;
+#endif
 
 /* Stands in for the potentiometer: from 100 to 900 and back in 8 s. It never reaches 1000, so
  * only an attack does. */
@@ -99,6 +102,9 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
     bool rekey = false;
 
     brake = board_button_held();
+#ifdef SECURECAN_BENCH
+    brake = brake || bench_brake;
+#endif
     if (hold_ms > 0U && board_millis() - hold_start_ms >= hold_ms) {
         hold_ms = 0;
     }
@@ -118,6 +124,18 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
     board_blink(!has_session ? 50U : attack_mode() == ATTACK_NONE ? 500U : 200U);
     return rekey;
 }
+
+bool node_standstill(void)
+{
+    return brake;
+}
+
+#ifdef SECURECAN_BENCH
+void node_bench_brake(bool on)
+{
+    bench_brake = on;
+}
+#endif
 
 bool node_set_mode(const char *name)
 {

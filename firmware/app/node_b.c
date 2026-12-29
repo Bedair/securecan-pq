@@ -11,9 +11,11 @@
 #include "secoc.h"
 #include "telemetry.h"
 
-/* Accepted frames that follow each other faster than this are counted but not all reported: at high
- * frame rates the serial port could not keep up. */
-#define REPORT_GAP_US 10000U
+/* Accepted frames that arrive faster than this are counted but not all reported: at high frame rates the
+ * serial port could not keep up. Their arrival counts, not when they are verified: after a long step of
+ * the handshake, several frames that came 20 ms apart are verified at once. The gap holds on average: two
+ * frames may follow each other closely, as node A's do when a step of the handshake delayed the first. */
+#define REPORT_GAP_MS 10U
 
 const node_t NODE = {.name = "B",
                      .initiator = false,
@@ -21,10 +23,15 @@ const node_t NODE = {.name = "B",
                      .rx_ids = {0x700U, 0x100U},
                      .rx_id_count = 2U};
 
+/* The longest step of a handshake takes 22 ms: 44 frames at 2000 per second. */
+#define RING_CAPACITY 64U
+
+static can_short_frame_t speed_ring[RING_CAPACITY];
 static secoc_rx_t receiver;
 static bool has_session;
 static bool protected_mode = true;
-static uint32_t last_report_us;
+static bool valid_brake; /* In the last valid frame, whatever else node B obeys when unprotected */
+static uint32_t last_report_slot; /* In board_cycles: the next report may follow REPORT_GAP_MS later */
 static uint32_t next_counter;
 static uint32_t lost; /* Frames missing between accepted ones, by their counters */
 static uint32_t verdicts[SECOC_NO_SESSION + 1U];
@@ -59,6 +66,19 @@ static void poll_fail_safe(void)
 }
 
 /* --- Frames --- */
+
+static bool report_due(uint32_t received_at)
+{
+    uint32_t gap = REPORT_GAP_MS * (board_core_hz() / 1000U);
+    uint32_t since = received_at - last_report_slot;
+
+    if (since < gap) {
+        return false;
+    }
+    /* After a pause, one more report may follow at once. */
+    last_report_slot = since >= 2U * gap ? received_at - gap : last_report_slot + gap;
+    return true;
+}
 
 static void report_frame(const uint8_t *frame, secoc_verdict_t verdict, bool act, uint32_t cycles)
 {
@@ -97,6 +117,7 @@ void node_receive(const can_frame_t *frame)
         uint32_t gap_us = fail_safe_gap_us();
         bool was_active = fail_safe_active();
 
+        valid_brake = (frame->data[2] & SPEED_FLAG_BRAKE) != 0U;
         lost += counter - (counter >= next_counter ? next_counter : 0U); /* Lower: a new session */
         next_counter = counter + 1U;
         if (fail_safe_feed(frame->received_at) && was_active) {
@@ -111,15 +132,15 @@ void node_receive(const can_frame_t *frame)
                          (frame->data[2] & SPEED_FLAG_BRAKE) != 0U);
         acted_on_bad += verdict != SECOC_OK ? 1U : 0U;
     }
-    if (verdict != SECOC_OK || board_micros() - last_report_us >= REPORT_GAP_US) {
-        last_report_us = verdict == SECOC_OK ? board_micros() : last_report_us;
+    if (verdict != SECOC_OK || report_due(frame->received_at)) {
         report_frame(frame->data, verdict, act, cycles);
     }
 }
 
 bool node_init(void)
 {
-    return fail_safe_init(); /* If it fails, the output stays safe for good */
+    return can_link_use_ring(SECOC_SPEED_CMD.can_id, speed_ring, RING_CAPACITY) &&
+           fail_safe_init(); /* If it fails, the output stays safe for good */
 }
 
 void node_set_session(const hs_t *hs)
@@ -149,6 +170,11 @@ bool node_poll(const hs_t *hs, isotp_t *tp)
     }
     poll_fail_safe();
     return false;
+}
+
+bool node_standstill(void)
+{
+    return has_session && !fail_safe_active() && valid_brake;
 }
 
 bool node_set_mode(const char *name)

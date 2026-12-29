@@ -7,9 +7,17 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake"
+    },
+    {
+      "name": "portable",
+      "displayName": "The same with ML-KEM in portable C, for comparison",
+      "inherits": "firmware",
+      "binaryDir": "${sourceDir}/build-portable",
+      "cacheVariables": { "SECURECAN_XKCP_KECCAK": "OFF" }
     }
   ],
   "buildPresets": [
-    { "name": "firmware", "configurePreset": "firmware" }
+    { "name": "firmware", "configurePreset": "firmware" },
+    { "name": "portable", "configurePreset": "portable" }
   ]
 }

@@ -8,25 +8,26 @@ Needs pyserial and STM32_Programmer_CLI on PATH. Exit code 0 = passed.
 """
 import argparse
 import json
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import serial
 
+from install import install_build
+from stlink import write
+from update import BUILD
+
 ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "firmware" / "build"
 MUST_BE_ZERO = ("lost", "bad", "rep", "restart", "full", "ovf", "hwlost",
                 "err", "last", "tec", "rec", "boff", "drop")
 
 
 def flash(sn, name):
-    result = subprocess.run(
-        ["STM32_Programmer_CLI", "-c", "port=SWD", f"sn={sn}", "-w", str(BUILD / name), "-v", "-rst"],
-        capture_output=True, text=True)
-    if result.returncode != 0 or "verified successfully" not in result.stdout:
-        sys.exit(f"Flashing {name} to {sn} failed:\n{result.stdout}{result.stderr}")
+    if name.startswith("securecan_"):  # needs the bootloader and a signature
+        install_build(name[-5].upper(), sn)
+    else:
+        write(sn, BUILD / name)
 
 
 class Node:

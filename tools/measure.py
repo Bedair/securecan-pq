@@ -113,7 +113,7 @@ def main():
         print("2. highest rate without loss, hardware CMAC")
         steady = highest(a, b, (1000, 2000, 3000, 4000, 5000, 5500, 6000, 6500, 7000), 3, False)
         print("   the same with a rekey every 0.5 s")
-        rekeying = highest(a, b, (500, 1000, 1500, 2000, 2500, 3000, 4000), 3, True)
+        rekeying = highest(a, b, (500, 1000, 1500, 2000, 2500, 2750, 3000, 3250, 3500, 3750, 4000, 4500, 5000), 3, True)
         print(f"  highest rate: {steady}/s steady, {rekeying}/s while rekeying")
         for rate, rekey in ((steady, False), (rekeying, True)):
             if rate is None:
