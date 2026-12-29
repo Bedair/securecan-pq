@@ -1,12 +1,12 @@
 # SecureCAN PQ
 
-![Two NUCLEO-C562RE boards joined by a CAN FD cable](docs/media/cover.jpg)
+![SecureCAN Post-Quantum: two NUCLEO-C562RE boards joined by a CAN FD cable](docs/media/00%20Cover%20alt.jpg)
 
 SecureCAN PQ protects a CAN FD vehicle network against spoofed, replayed and tampered messages, and makes its key exchange ready for the post-quantum era. At every power-up, two STM32C5 ECUs agree a fresh 256-bit session key with a **hybrid of ML-KEM-768 (FIPS 203) and X25519 (RFC 7748)** over the bus; it stays secret if either of the two is broken. Every frame after that carries a hardware **AES-256-CMAC** tag and a freshness counter. Long-term keys and firmware can be replaced while the link runs, and count only with a quantum-safe **LMS** signature (RFC 8554). All of it runs on a low-cost Cortex-M33 microcontroller, with no external security chip.
 
 **[Demo video](https://youtu.be/8y5CFlSk0l4)** · **[YouTube Short](https://youtube.com/shorts/7KFzS88DtlY)** · **[Elektor Labs page](https://www.elektormagazine.com/labs/securecan-pq-quantum-safe-authenticated-can-fd-on-the-stm32c5)** · **[Build it yourself](#build-it-yourself)**
 
-**Versions:** **v2** (this branch): hybrid key agreement, key rotation, firmware updates · [**v1.0-submission**](https://github.com/Bedair/securecan-pq/tree/v1.0-submission) (tag): ML-KEM-768 only
+**Versions:** **v2** (branch `main`): hybrid key agreement, key rotation, firmware updates · [**v1.0-submission**](https://github.com/Bedair/securecan-pq/tree/v1.0-submission) (tag): ML-KEM-768 only
 
 > Entry for the **STM32Cube Innovation Challenge** (Elektor × STMicroelectronics).
 
@@ -30,6 +30,10 @@ SecureCAN PQ protects a CAN FD vehicle network against spoofed, replayed and tam
 - [Protocol](#protocol)
 - [Security design and threat model](#security-design-and-threat-model)
 - [Results](#results)
+- [Attacks with and without protection](#attacks-with-and-without-protection)
+- [Memory, CPU and bus load](#memory-cpu-and-bus-load)
+- [Recovering from an interrupted update](#recovering-from-an-interrupted-update)
+- [Why this fits on a real ECU](#why-this-fits-on-a-real-ecu)
 - [Build it yourself](#build-it-yourself)
 - [Demo walkthrough](#demo-walkthrough)
 - [Reproduce the results](#reproduce-the-results)
@@ -38,6 +42,7 @@ SecureCAN PQ protects a CAN FD vehicle network against spoofed, replayed and tam
 - [FAQ](#faq)
 - [Repository layout](#repository-layout)
 - [Documentation map](#documentation-map)
+- [Security limitations](#security-limitations)
 - [Limitations](#limitations)
 - [Roadmap](#roadmap)
 - [Licence and acknowledgements](#licence-and-acknowledgements)
@@ -90,7 +95,7 @@ Attack frames are injected at 10 Hz on the same CAN ID as the real traffic, whic
 - **Deterministic fail-safe:** node B goes to a safe state 200 ms after the last valid frame, enforced by a hardware timer interrupt, independent of the crypto.
 - **Almost free at runtime:** under 1 % CPU and under 1 % bus load at 50 frames/s.
 - **Tested hard:** official known-answer vectors on host and target, sanitizers, simulated-bus tests, fault injection, and automated attack runs on the boards.
-- **LMS-signed key rotation:** new static keys made on the chip, certified with a hash-based signature and stored in two power-fail-safe slots, in about 0.35 s and without losing a frame.
+- **LMS-signed key rotation:** new static keys made on the chip, certified with a hash-based signature and stored in two checksummed slots, in about 0.35 s and without losing a frame.
 - **LMS-signed firmware updates:** two slots by flash bank swap, UDS-style download through node A, activation only with the brake pressed, trial boot with automatic rollback, and protection against old images.
 - **Faster Keccak:** XKCP's ARMv7-M assembly behind mlkem-native's backend interface makes ML-KEM about 1.35 times as fast as portable C, with equal results in 5,000 random runs.
 - **Live dashboard:** handshake steps, every frame in green or red with the rejection reason, counters, timing and attack controls.
@@ -128,7 +133,7 @@ Security is **end to end**, as in AUTOSAR SecOC: the receiving ECU checks every 
 | HASH / HMAC block | SHA-256 transcript hash, HKDF-SHA-256 session-key derivation, LMS signature check | 0.12 ms per handshake; LMS check 21 ms (software: 158 ms); a whole firmware image 3.1 ms |
 | True RNG | Handshake nonces, ephemeral X25519 keys, ML-KEM randomness and new static keys; retry and clean abort on any RNG fault | Fault path tested by stopping the RNG clock |
 | Cortex-M33 @ 144 MHz | ML-KEM-768 (mlkem-native, Keccak in assembly from XKCP) and X25519 (Monocypher, portable C) | Encaps 7.7 ms, decaps 8.8 ms, X25519 10.3 ms |
-| 128 KB RAM / 512 KB flash | Whole stack including ML-KEM, key rotation and updates; two flash banks for A/B images | Peak stack 22.8 KB; security code 54.4 KB flash, 27.7 KB static RAM; bootloader 11.6 KB |
+| 128 KB RAM / 512 KB flash | Whole stack including ML-KEM, key rotation and updates; two flash banks for A/B images | Peak stack 22.9 KB (23,400 B); security code 54.4 KB flash, 27.7 KB static RAM; bootloader 11.6 KB |
 | FDCAN + onboard transceiver | 64-byte frames with bit-rate switching; ISO-TP for handshake messages, certificates and firmware | 1153-byte message in 6.7 ms, 2838 bytes in 16.2 ms |
 | TIM2 | 200 ms fail-safe, independent of the main loop | Worst case 200.002 ms |
 | DWT cycle counter | Cycle-accurate timing of every crypto step | All figures in this README |
@@ -183,7 +188,7 @@ sequenceDiagram
 
 ### Key rotation
 
-![Key rotation in five steps](docs/media/key-rotation.png)
+![Key rotation in five steps](docs/media/05%20Key%20rotation.png)
 
 ```mermaid
 sequenceDiagram
@@ -207,13 +212,13 @@ sequenceDiagram
 ```
 
 - `SPEED_CMD` keeps flowing under the old session until the new one is confirmed. The LMS check runs in short slices.
-- On **any failure** both nodes keep the old keys and wipe the new ones. Each slot has a version and a checksum, and the nodes always hold at least one key set in common, so a power loss at any moment is safe.
+- On **any failure** both nodes keep the old keys and wipe the new ones. Each slot has a version and a checksum, and the nodes always hold at least one key set in common, so an interruption at any moment leaves them a common key set. Tested on the boards with restarts, supply on.
 - The **trust anchor**, an LMS public key (`LMS_SHA256_M32_H15`, `LMOTS_SHA256_N32_W8`), has its own flash page. Only the ST-LINK can write it, never CAN or UART.
 - Details: [`docs/phase9.md`](docs/phase9.md).
 
 ### Firmware update
 
-![Firmware update in five steps](docs/media/firmware-update.png)
+![Firmware update in five steps](docs/media/06%20Firmware%20update.png)
 
 ```mermaid
 sequenceDiagram
@@ -274,12 +279,12 @@ sequenceDiagram
 | Give a node false keys for its peer | LMS-signed certificates | `Forged` button |
 | Send an old key certificate again | The version must be higher than the stored one | `Replayed` button |
 | Send a genuine certificate of another node | The node ID is signed | `Wrong node` button |
-| Cut the power during a key rotation | Two key slots with checksums, old one erased last | 70 restarts at random points and during the flash write |
+| Interrupt a key rotation | Two key slots with checksums, old one erased last | 70 restarts at random points and during the flash write, supply on |
 | Send a forged or changed firmware image | LMS signature over the manifest, SHA-256 over the image, checked before activation and at every start | `Forged` button |
 | Send an old, genuine image with a known weakness | Security version, never below the stored one | `Rollback` button |
 | Send the other node's image | Node and hardware ID are signed | `Wrong node` button |
 | Activate an update while driving | Brake pressed, checked by both nodes | Board test |
-| Cut the power during an update, or send an image that does not work | Free slot only; one trial start | 50 restarts, and test images that never confirm |
+| Interrupt an update, or send an image that does not work | Free slot only; one trial start | 50 restarts at random times, supply on, and test images that never confirm |
 | Forge a `REQUEST` | Rate-limited; the running session stays valid | Host tests (accepted limitation) |
 | Send frames with a far-future counter | Acceptance window (max +4096) | Host tests |
 
@@ -290,6 +295,8 @@ sequenceDiagram
 ---
 
 ## Results
+
+![Results: attack frames acted on with protection off and on, legitimate frames lost, session, verify and restart figures](docs/media/07%20Results%20summary.png)
 
 All figures were measured on the boards at 144 MHz with the DWT cycle counter (medians of 100 runs unless stated).
 
@@ -319,7 +326,7 @@ All figures were measured on the boards at 144 MHz with the DWT cycle counter (m
 | ML-KEM-768 key generation / encapsulate / decapsulate, median | 10.1 / 10.5 / 11.8 ms | **7.6 / 7.7 / 8.8 ms** |
 | `REKEY` to confirmed session, median | 81.2 ms | **69.4 ms** |
 | Highest tested rate without loss, a rekey every 0.5 s | 2,750 frames/s | **3,250 frames/s** |
-| Flash, node B | 73.7 KB | 82.2 KB |
+| Program in flash, node B | 72.1 KB (73,856 B) | 80.8 KB (82,720 B) |
 
 `-DSECURECAN_XKCP_KECCAK=OFF` (preset `portable`) builds the portable C. Details: [`docs/phase11.md`](docs/phase11.md).
 
@@ -370,7 +377,7 @@ It adds 7.5 KB of security code and 6.1 KB of static RAM to each node, and a boo
 | Measurement | Hardware crypto | Software crypto |
 | --- | --- | --- |
 | CMAC sign / verify per frame | **5.7 / 7.2 µs** | 13.8 / 15.6 µs |
-| CPU load, node A / node B | **0.29 / 0.71 %** | 0.34 / 0.76 % |
+| CPU load, node A / node B | **0.29 / 0.71 %** | 0.34 / 0.75 % |
 | Highest secured frame rate without loss | 6,762 frames/s | 6,778 frames/s |
 
 - **Bus load:** 0.74 % measured (0.70 % calculated). The bus, not the crypto, limits the frame rate.
@@ -379,6 +386,148 @@ It adds 7.5 KB of security code and 6.1 KB of static RAM to each node, and a boo
 - **Static vs measured stack:** static call-graph analysis predicted 21,664 bytes for ML-KEM decapsulation before any hardware arrived; the board then measured 21,728.
 
 Full tables: [`docs/measurements.md`](docs/measurements.md). How to repeat them: [Reproduce the results](#reproduce-the-results).
+
+---
+
+## Attacks with and without protection
+
+![Attack frames node B acted on, per attack, unprotected and protected](docs/media/17%20Attacks%20protected%20vs%20unprotected.png)
+
+Same boards, same attacks, 60 s each, once with the protection off and once with it on. The genuine 50 frames per second kept flowing.
+
+| Attack | Sent in each mode | Obeyed, unprotected | Obeyed, protected | Refused as |
+| --- | ---: | ---: | ---: | --- |
+| **Spoofing:** command signed with a wrong key | 600 | 600 | **0** | `BAD_TAG` |
+| **Replay:** genuine command, recorded and sent again | 600 | 600 | **0** | `STALE` |
+| **Tampering:** genuine command with a changed payload | 600 | 600 | **0** | `BAD_TAG` |
+| **Old-session replay:** frames of the previous session | 460 | 460 | **0** | `BAD_TAG` |
+| **All attack frames** | **2,260** | **2,260** | **0** | |
+| **Handshake replay:** complete recorded handshakes | 46 | 0 | **0** | `BAD_CONFIRM` |
+
+- **Genuine frames lost with protection on: 0 of 15,125.**
+- **Over all 22 logged runs** since the attacks were first built, with protection on: 30,690 attack frames and 621 replayed handshakes, none accepted.
+- **Unprotected** means that node B still checks and reports each frame, but obeys it anyway. Replayed handshakes are refused in both modes, because the handshake is always enforced.
+- **The attacker is code inside node A,** not a separate device on the bus.
+
+---
+
+## Memory, CPU and bus load
+
+![Flash and static RAM per security function on node B](docs/media/18%20Memory%20breakdown.png)
+
+Node B, final build, from the linker map. 1 KB = 1,024 bytes; percentages are of 512 KB flash and 128 KB SRAM.
+
+| Security function | Flash | Static RAM |
+| --- | ---: | ---: |
+| Key exchange: ML-KEM-768 with Keccak, X25519 | 25,170 B (24.6 KB) | 0 |
+| Handshake, ISO-TP, key rotation, key storage | 14,312 B (14.0 KB) | 21,825 B (21.3 KB) |
+| Frame protection: AES-CMAC, freshness, TRNG | 6,883 B (6.7 KB) | 753 B (0.7 KB) |
+| Firmware update and flash driver | 5,657 B (5.5 KB) | 5,733 B (5.6 KB) |
+| LMS signature check, SHA-256 / HKDF | 3,676 B (3.6 KB) | 68 B (0.1 KB) |
+| **All security code** | **55,698 B (54.4 KB, 10.6 %)** | **28,379 B (27.7 KB, 21.7 %)** |
+
+Frame protection includes 2,504 B of software CMAC, which only the benchmark needs.
+
+| Total | Node B | Share of the chip |
+| --- | ---: | ---: |
+| Whole program in flash | 82,720 B (80.8 KB) | 15.8 % |
+| Bootloader, one copy in each of the two banks | 11,872 B (11.6 KB) | 2.3 % each |
+| Static RAM of the whole program | 36,416 B (35.6 KB) | 27.8 % |
+| Peak stack measured, of 40,960 B reserved | 23,400 B (22.9 KB) | 17.9 % |
+| Heap | Not used: no dynamic allocation | – |
+
+| At 50 frames/s | Hardware AES | Software AES |
+| --- | ---: | ---: |
+| Sign a frame, median | 5.74 µs | 13.81 µs |
+| Verify a frame, median | 7.18 µs | 15.56 µs |
+| Mean CPU load, node A / node B | 0.29 / 0.71 % | 0.34 / 0.75 % |
+
+**Bus load at 50 frames/s:** 0.70 % calculated from the frame length, 0.74 % from the real frame time on a full bus (147.8 µs per frame).
+
+**Not measured:**
+
+- Bus load during a rekey, a key rotation or a download, or as a peak, and bus load on an analyser
+- Time from the pedal to the brake light, end to end
+- Time from power-up to a session including the rise of the supply
+- Power consumption
+
+---
+
+## Recovering from an interrupted update
+
+![The five steps of an update, and what happens after a failure](docs/media/19%20Update%20recovery.png)
+
+1. **Download** into the inactive flash bank. The old image keeps running and is never overwritten.
+2. **Check** node, hardware, security version and LMS signature before anything is erased, and the SHA-256 of the whole image at the end.
+3. **Activate** only at standstill, with the brake pressed.
+4. **Trial boot:** the bootloader checks the image again and starts it once. It must get a secure session within 40 s.
+5. **Confirmed:** the new image stays, and its security version is stored in both banks.
+
+Until step 3 a failure or restart leaves the old image running. From the activation on, a restart ends with either the new or the previous image, and always with one that passed its checks.
+
+**Tested on the boards.** The failure cases ran on an **earlier build of 2026-12-27**, not on the final one. With the final build, successful updates, rekeys during a download and the fail-safe during a download were tested.
+
+| Case | Tries | Result |
+| --- | --- | --- |
+| Restart at a random time (watchdog, supply on) during a download | 30, both nodes in turn | **30 of 30:** previous image and a session |
+| Restart at a random time (watchdog, supply on) from the activation to just after the confirmation | 20, both nodes in turn | **20 of 20:** valid image and a session; 18 times the new one, 2 times the previous one |
+| New image that never confirms itself | 1 per node | Previous image back after 40 s |
+| Forged image: signature of another image | 3 per node | Refused, `BAD_SIGNATURE` |
+| Downgrade: genuine signature, lower security version | 3 per node | Refused, `ROLLBACK` |
+| Image of the other node | 3 per node | Refused, `WRONG_NODE` |
+| One bit of the image changed | 1 per node | Refused after the download, `BAD_IMAGE` |
+| Signature missing | 1 per node | Refused, `BAD_LENGTH` |
+| Last block missing | 1 per node | Refused, `SEQUENCE` |
+| Activation without the brake | 1 per node | Refused, `NOT_STANDSTILL` |
+| Rekey during a download, final build | At 50 and 2,000 frames/s | Download completes, no genuine frame lost |
+
+**Tested on the host only,** with simulated flash and bus:
+
+- Supply failure at every single flash write and erase of a download, an activation and a confirmation
+- Every byte of the manifest changed; the signature changed at many places or all zero
+- Wrong hardware ID, image version not higher, impossible size, unknown format
+- Image cut short, blocks out of order or repeated, a pause that is too long
+- Flash that reports errors, a damaged trust anchor, a damaged image at boot
+- Update messages forged or replayed on CAN
+
+**Not tested:**
+
+- **Removing the supply during an update.** The watchdog can hit in the middle of a flash write, but the supply stays on.
+- A new image that crashes or hangs at once. It relies on the same mechanism as the image that never confirms.
+- Both images invalid, on a real board. The bootloader is designed to stay and blink; recovery is through the ST-LINK.
+- The handler for flash read errors: it has never been called on a board.
+- The CAN cable pulled during a download.
+- An activation with a hand on the real pedal, as a recorded test: the test runs press it with a command of a test build.
+
+---
+
+## Why this fits on a real ECU
+
+This is a demonstrator. The table shows how its parts map to a series ECU, and what would have to change.
+
+| Topic | In this project | In a series ECU |
+| --- | --- | --- |
+| **AUTOSAR SecOC** | The same idea: a CMAC and a freshness value on each frame, checked by the receiver. Own code, not an AUTOSAR module. The counter is sent in full, with a 64-bit tag | The SecOC module with the freshness manager of the vehicle. The handshake would supply its session keys |
+| **Key provisioning** | A PC writes the first keys over USB. Later ones are made on the chip and certified with LMS | First keys made or injected in a secure production step, certificates from the manufacturer's PKI |
+| **HSM** | None: the application core does all cryptography, and the keys are in normal flash | The HSM holds the private and session keys and computes the CMAC. The application only sees "valid" or "not valid". ML-KEM and LMS would need support in the HSM firmware |
+| **UNECE R156** (software updates) | Technical building blocks: signed images, version checks, activation at standstill, return to the previous image | Also the software update management system, the records and the approval that R156 asks for |
+| **UNECE R155, ISO/SAE 21434** (cybersecurity) | A threat model and tests for each attack. **No assessment has been done, and no compliance is claimed** | Risk analysis for the vehicle, a cybersecurity management system and an independent assessment |
+
+**Timing budget,** with the figures measured here:
+
+| Need | Budget | Used |
+| --- | ---: | ---: |
+| Sign and verify one command | 20 ms period | 5.74 + 7.18 µs |
+| New session key while driving | No deadline: the old session stays valid | 69.4 ms median, 70.2 ms max |
+| Longest main-loop pass during a handshake, node A / node B | 200 ms until the fail-safe | 27.94 / 19.76 ms |
+| Session after a reset | Set by the vehicle's start-up time | 99 ms, plus about 29 ms for node A's bootloader; supply ramp not measured |
+
+Node A does not send while it computes, so during a handshake a command can come later than its 20 ms period. A series ECU with a harder deadline would run the key exchange in a low-priority task or in the HSM.
+
+**Design proposals, not built or tested:**
+
+- **Classic CAN.** The 16-byte frame does not fit into 8 bytes of data. It would need a shorter tag and a counter sent only in part, as SecOC allows, or a second frame for the tag. The handshake would still run over ISO-TP, but with many more frames, and would best be done at start-up or when the bus is quiet.
+- **More than two ECUs.** Pairwise sessions are simple, but their number grows quickly, and a broadcast would need one tag per receiver. Instead, a key master, such as the gateway, could run this handshake with each ECU and hand out a group key under the pairwise keys. The price: any ECU that holds the group key can imitate the others in the group.
 
 ---
 
@@ -441,11 +590,11 @@ Leave the other jumpers and the solder bridges (SB32, SB34, SB36 for CAN) as del
 ```powershell
 git clone https://github.com/Bedair/securecan-pq.git
 cd securecan-pq
-git checkout v2
+git checkout main
 python -m pip install -r dashboard/requirements.txt
 ```
 
-**You should see:** `git status` says `On branch v2`, and pip ends without an error.
+**You should see:** `git status` says `On branch main`, and pip ends without an error.
 
 ### 4. Find the serial numbers and COM ports
 
@@ -631,7 +780,7 @@ python tools/install.py @SN --reset-security
 | Level | What runs | How |
 | --- | --- | --- |
 | Host unit tests | ML-KEM-768 KATs, NIST ACVP and Wycheproof (656 cases), X25519 (RFC 7748, 518 Wycheproof cases), HKDF (RFC 5869), AES-256-CMAC (NIST SP 800-38B), LMS (RFC 8554), the LMS signer, ISO-TP, handshake, key rotation, bootloader and firmware update, SecOC/freshness, NVM, CLI; normal and with ASan/UBSan | `bash tests/run.sh` |
-| Simulated bus | ISO-TP loss/reordering/timeouts, handshake with wrong keys, every transcript byte changed, low-order points, replays, TRNG faults, forged `REQUEST`; key rotation and firmware update with power loss at every flash operation | Part of the host tests |
+| Simulated bus | ISO-TP loss/reordering/timeouts, handshake with wrong keys, every transcript byte changed, low-order points, replays, TRNG faults, forged `REQUEST`; key rotation and firmware update with a simulated supply failure at every flash operation | Part of the host tests |
 | Fault injection | 204 deliberately injected faults: 201 caught by the tests, 3 without any effect | Copies of the code with one fault each, against the host tests |
 | On target | Known-answer vectors on the board, the same 656 ACVP and Wycheproof cases, 5,000 random ML-KEM runs against portable C, link, ISO-TP, handshake, attack, key rotation and firmware update tests | `tools/*_test.py` (see `docs/phase2.md`–`docs/phase11.md`) |
 
@@ -732,6 +881,25 @@ docs/                  spec with threat model, pinout, measurements, per-phase n
 | [`docs/media/`](docs/media) | Photos and drawings of this page |
 
 Third-party code: [`THIRD_PARTY.md`](THIRD_PARTY.md), [`firmware/third_party/README.md`](firmware/third_party/README.md), [`tools/third_party/README.md`](tools/third_party/README.md). Test vectors: [`tests/vectors/README.md`](tests/vectors/README.md).
+
+---
+
+## Security limitations
+
+What an attacker or an assessor would point out first, and what would fix it:
+
+| Limitation | Impact | Fix |
+| --- | --- | --- |
+| **No readout or write protection** (RDP, WRP) | With the board in hand and an ST-LINK, anyone can read the keys and replace the bootloader or the trust anchors | Enable RDP, and WRP on the bootloader and anchor pages, at the end of production |
+| **Keys in normal flash,** in plain form | A readout, or a fault in the firmware that leaks memory, exposes the long-term keys. An attacker can then pose as that node | HSM or secure storage, or keys wrapped with a hardware unique key |
+| **`REQUEST` is not authenticated** | A forged one causes extra rekeys. It is rate-limited, reveals no key and does not end the running session | Authenticate it with a long-term key |
+| **No protection against flooding** | A device that fills the bus stops the commands. Node B then goes to its safe state, but the function is lost | Gateway with filters and rate limits, separate networks, intrusion detection |
+| **No side-channel evaluation** | Power or electromagnetic measurements, or injected faults, might reveal keys. Only timing was checked, for single functions | Laboratory evaluation, hardened implementations, HSM |
+| **LMS keys have a state** | If the signer ever uses a one-time key twice, for example after an old backup is restored, signatures can be forged | Sign in an HSM that keeps the counter, or use a stateless scheme such as SLH-DSA |
+| **The signing PC is trusted** | Whoever controls it can sign keys and firmware, or provision new key pages | Offline signing service with access control, production mode without `PROV` |
+| **Some attacks tested on the host only:** forged `REQUEST`, counter too far ahead, wrong static key, low-order X25519 point, changed handshake messages, v1 `HELLO` | The same code runs on the boards, but its behaviour there against these attacks is not shown | Repeat them on the boards with a separate attacker node |
+| **Limits of the test setup:** two boards on one short cable, attacker inside node A, restarts by watchdog with the supply on, update failure cases on an earlier build | No evidence for a foreign device on the bus, a real harness, a lost supply or temperature | Third node as attacker, supply switched by a relay, tests in a vehicle environment |
+| **No certification** and no independent review | Nobody but the project itself has checked the security claims | Independent review, assessment to ISO/SAE 21434 |
 
 ---
 
